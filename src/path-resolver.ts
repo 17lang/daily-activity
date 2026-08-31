@@ -109,6 +109,24 @@ function isWithinVaultRoot(basePath: string, targetPath: string, nodePath: NodeP
   return relative !== ".." && !relative.startsWith(`..${nodePath.sep}`);
 }
 
+function normalizeAdapterFilePath(adapterPath: string): string {
+  if (/^file:\/\//i.test(adapterPath)) {
+    try {
+      const pathname = decodeURIComponent(new URL(adapterPath).pathname);
+
+      return /^\/[A-Za-z]:\//.test(pathname) ? pathname.slice(1) : pathname;
+    } catch {
+      throw new Error("Desktop adapter returned an invalid file URL for diary directory.");
+    }
+  }
+
+  if (/^[A-Za-z][A-Za-z\d+.-]*:/.test(adapterPath)) {
+    throw new Error("Desktop adapter returned a non-file URL for diary directory.");
+  }
+
+  return adapterPath;
+}
+
 async function resolveRealPathForExistingPrefix(
   targetPath: string,
   fs: FsPromises,
@@ -158,8 +176,8 @@ export async function ensureDiaryDirectorySafe(vault: Vault, diaryDirectory: str
     return;
   }
   const safeDirectory = normalizeDiaryDirectory(diaryDirectory);
-  const basePath = adapter.getBasePath();
-  const targetPath = adapter.getFilePath(safeDirectory);
+  const basePath = normalizeAdapterFilePath(adapter.getBasePath());
+  const targetPath = normalizeAdapterFilePath(adapter.getFilePath(safeDirectory));
   const [fs, nodePath] = loadNodeModules();
 
   let baseRealPath: string;

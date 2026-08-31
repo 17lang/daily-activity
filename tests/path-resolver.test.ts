@@ -4,6 +4,7 @@ import { rm, mkdir, mkdtemp, realpath, symlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import * as resolverModule from "../src/path-resolver";
 import * as settingsModule from "../src/settings";
 import { ensureDiaryDirectorySafe } from "../src/path-resolver";
@@ -119,6 +120,50 @@ describe("diary directory resolver", () => {
     } as unknown as Vault;
 
     await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
+  });
+
+  it("allows a pending default diary directory when the desktop adapter returns a file URL target", async () => {
+    installRuntimeRequire();
+    const { virtualVaultRoot, realVaultRoot } = await createTmpVaultRoot("file-url-pending");
+    const vault = {
+      adapter: {
+        getBasePath: () => realVaultRoot,
+        getFilePath: (path: string) => pathToFileURL(join(virtualVaultRoot, path)).href,
+      },
+    } as unknown as Vault;
+
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
+  });
+
+  it("allows an existing default diary directory when the desktop adapter returns a file URL target", async () => {
+    installRuntimeRequire();
+    const { virtualVaultRoot, realVaultRoot } = await createTmpVaultRoot("file-url-existing");
+    await mkdir(join(virtualVaultRoot, "X0.Diary"), { recursive: true });
+    const vault = {
+      adapter: {
+        getBasePath: () => realVaultRoot,
+        getFilePath: (path: string) => pathToFileURL(join(virtualVaultRoot, path)).href,
+      },
+    } as unknown as Vault;
+
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
+  });
+
+  it("fails closed when the desktop adapter returns a non-file URL target", async () => {
+    installRuntimeRequire();
+    const root = await createTempRoot("non-file-url");
+    const vaultRoot = join(root, "vault");
+    await mkdir(vaultRoot, { recursive: true });
+    const vault = {
+      adapter: {
+        getBasePath: () => vaultRoot,
+        getFilePath: () => "app://vault/X0.Diary",
+      },
+    } as unknown as Vault;
+
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).rejects.toThrow(
+      "Desktop adapter returned a non-file URL for diary directory.",
+    );
   });
 
   it("rejects a desktop adapter target that resolves outside the Vault root", async () => {
