@@ -1,5 +1,6 @@
 # CODEGRAPH
 
+- Source root: `/Users/ar/Projects_src/ob-daily-activity`. Old Vault path `/Users/ar/Downloads/Syn/Ob/Ob.temp/P02-软件项目/ob-daily-activity/02-processing/daily-activity` is a read-only rollback copy.
 - `main.ts`: Obsidian lifecycle, persistent settings, command, startup/resume scheduling, per-day cumulative activity state.
 - `src/scheduler.ts`: fixed default schedule, future-safe gap validation, catch-up and single-flight execution.
 - `src/scanner.ts`: Vault-only file comparison, first-run same-day file backfill, baseline and task-status routing.
