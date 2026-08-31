@@ -8,7 +8,7 @@ Replace the local `LaunchAgent + Python` runtime with a self-contained Obsidian 
 
 - The plugin only runs while Obsidian is running.
 - Default scan times are `12:30` and `23:59` in the device's local time.
-- Users can configure scan times. After normalization, every pair of effective times, including across midnight, must be at least 60 minutes apart.
+- The initial release exposes no custom-schedule settings UI. Its scheduler model must remain extensible for a later settings release, where every pair of effective times, including across midnight, must be at least 60 minutes apart.
 - If Obsidian was closed or asleep at a scheduled time, the plugin performs at most one catch-up scan after startup or resume. It does not replay every missed point.
 - File edits, moves, and renames never directly trigger an automatic full scan.
 - Only one scan may run per Vault at a time.
@@ -43,7 +43,6 @@ Task activity means a Markdown checkbox marker changed between two scans. It doe
 - `classifier.ts`: notes and supported canvas-type file classification.
 - `task-tracker.ts`: Markdown checkbox state snapshots and transition detection.
 - `diary-writer.ts`: managed-block rendering and safe write behavior.
-- `settings.ts`: user configuration and validation.
 - `tests/`: scheduler, classifier, task transitions, renderer, and migration/baseline tests.
 
 ## Explicitly out of scope
@@ -51,6 +50,7 @@ Task activity means a Markdown checkbox marker changed between two scans. It doe
 - Running when Obsidian is closed.
 - Reintroducing any real-time watcher to capture file opens.
 - Generic support for every mind-map file format.
+- A custom scan-time settings interface.
 - Automatic backfill or rewriting of old diary entries.
 - Task-text editing, task creation, and task deletion as task-status events.
 
