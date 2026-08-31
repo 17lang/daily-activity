@@ -18,6 +18,10 @@ Daily Activity is an Obsidian community-plugin project that records useful daily
 
 The Settings Tab has one V1 setting: **Diary directory**. It defaults to `X0.Diary`, accepts only normalized Vault-relative paths, and is persisted through Obsidian plugin data so it survives restarts. V1 has no custom scan-time settings UI.
 
+On desktop, diary directory input is additionally checked by resolving the directory through Obsidian's adapter and ensuring it stays inside the Vault root path. Directories that resolve outside the Vault (including symlinked paths that point outside) are rejected.
+
+On mobile (or non-desktop adapters), symlink resolution is not reliably exposed through Obsidian APIs. In this mode, the plugin keeps the Vault-relative path checks and never relaxes write boundaries, but cannot reliably detect symlink escapes from the adapter layer alone.
+
 Daily Activity stores its own per-Vault scan state through Obsidian's plugin data API. It does not read or migrate `~/.tagfeed-diary-state.json`, does not use Python, LaunchAgents, external processes, or absolute Vault paths, and makes no network requests.
 
 Only the current day's managed `daily-activity` block is updated. Text outside that block and historical diary entries are left unchanged.

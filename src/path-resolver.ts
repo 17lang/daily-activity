@@ -1,4 +1,11 @@
+import type { Vault } from "obsidian";
+
 export const DEFAULT_DIARY_DIRECTORY = "X0.Diary";
+
+type DesktopFileAdapter = {
+  getBasePath: () => string;
+  getFilePath: (normalizedPath: string) => string;
+};
 
 export function normalizeDiaryDirectory(input: string | undefined): string {
   const raw = input?.trim();
@@ -15,6 +22,42 @@ export function normalizeDiaryDirectory(input: string | undefined): string {
     throw new Error("Diary directory must be a normalized Vault-relative path.");
   }
   return normalized;
+}
+
+function normalizeFsPath(input: string): string {
+  return input.replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+}
+
+function pathLooksLikeVaultSibling(basePath: string, candidatePath: string): boolean {
+  const base = normalizeFsPath(basePath);
+  const candidate = normalizeFsPath(candidatePath);
+  if (!base || !candidate) {
+    return false;
+  }
+  if (candidate === base) {
+    return true;
+  }
+  if (candidate.startsWith(`${base}/`)) {
+    return true;
+  }
+  if (/^[a-zA-Z]:\//.test(base)) {
+    const lowerBase = base.toLowerCase();
+    const lowerCandidate = candidate.toLowerCase();
+    return lowerCandidate === lowerBase || lowerCandidate.startsWith(`${lowerBase}/`);
+  }
+  return false;
+}
+
+export async function ensureDiaryDirectorySafe(vault: Vault, diaryDirectory: string): Promise<void> {
+  const adapter = vault.adapter as Partial<DesktopFileAdapter>;
+  if (typeof adapter.getBasePath !== "function" || typeof adapter.getFilePath !== "function") {
+    return;
+  }
+  const basePath = adapter.getBasePath();
+  const resolvedPath = adapter.getFilePath(diaryDirectory);
+  if (!pathLooksLikeVaultSibling(basePath, resolvedPath)) {
+    throw new Error("Diary directory must resolve inside the Vault root.");
+  }
 }
 
 export function diaryPathFor(date: Date, directory: string): string {

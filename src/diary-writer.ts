@@ -1,10 +1,10 @@
 import { TFile, type Vault } from "obsidian";
-import { diaryPathFor } from "./path-resolver";
+import { diaryPathFor, ensureDiaryDirectorySafe, normalizeDiaryDirectory } from "./path-resolver";
 import type { LocatedTaskTransition, TimedFile } from "./scanner";
 
 export const DIARY_MARK_BEGIN = "<!-- daily-activity:begin -->";
 export const DIARY_MARK_END = "<!-- daily-activity:end -->";
-const MANAGED_BLOCK = /<!--\s*daily-activity:begin\s*-->[\s\S]*?<!--\s*daily-activity:end\s*-->/;
+const MANAGED_BLOCK = /<!--\s*daily-activity:begin\b[^>]*-->[\s\S]*?<!--\s*daily-activity:end\s*-->/g;
 
 export interface DiaryBlockInput {
   notes: TimedFile[];
@@ -49,8 +49,16 @@ export function renderManagedBlock(input: DiaryBlockInput): string {
 }
 
 export function replaceManagedBlock(existing: string, block: string): string {
-  if (MANAGED_BLOCK.test(existing)) {
-    return existing.replace(MANAGED_BLOCK, block);
+  let replaced = false;
+  const replacedContent = existing.replace(MANAGED_BLOCK, () => {
+    if (replaced) {
+      return "";
+    }
+    replaced = true;
+    return block;
+  });
+  if (replaced) {
+    return replacedContent;
   }
   const trimmed = existing.trimEnd();
   return trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
@@ -80,7 +88,9 @@ export async function writeTodayManagedBlock(
   diaryDirectory: string,
   input: DiaryBlockInput,
 ): Promise<void> {
-  const path = diaryPathFor(date, diaryDirectory);
+  const safeDirectory = normalizeDiaryDirectory(diaryDirectory);
+  await ensureDiaryDirectorySafe(vault, safeDirectory);
+  const path = diaryPathFor(date, safeDirectory);
   const block = renderManagedBlock(input);
   const existing = vault.getAbstractFileByPath(path);
   if (existing instanceof TFile) {
@@ -90,7 +100,7 @@ export async function writeTodayManagedBlock(
   if (existing) {
     throw new Error(`Diary path is not a file: ${path}`);
   }
-  await ensureFolder(vault, diaryDirectory);
+  await ensureFolder(vault, safeDirectory);
   const heading = path.slice(path.lastIndexOf("/") + 1, -3);
   await vault.create(path, `# ${heading}\n\n${block}\n`);
 }

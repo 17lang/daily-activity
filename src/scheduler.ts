@@ -83,6 +83,7 @@ export interface ScheduledScanServiceOptions {
   runScan: (reason: ScanReason) => Promise<void>;
   getState: () => SchedulerState;
   saveState: (state: SchedulerState) => Promise<void>;
+  onError?: (error: unknown, reason: ScanReason, scheduledAt: Date) => void;
 }
 
 export class ScheduledScanService {
@@ -97,12 +98,20 @@ export class ScheduledScanService {
   }
 
   async start(): Promise<void> {
-    await this.catchUpIfNeeded();
+    try {
+      await this.catchUpIfNeeded();
+    } catch (error) {
+      this.handleScanError(error, "catch-up", this.now());
+    }
     this.scheduleNext();
   }
 
   async handleResume(): Promise<void> {
-    await this.catchUpIfNeeded();
+    try {
+      await this.catchUpIfNeeded();
+    } catch (error) {
+      this.handleScanError(error, "catch-up", this.now());
+    }
     this.scheduleNext();
   }
 
@@ -142,12 +151,29 @@ export class ScheduledScanService {
         return;
       }
 
-      await this.options.runScan(reason);
-      state.lastAutomaticRunDate = dayKey(current);
-      if (reason === "scheduled") {
-        state.lastScheduledSlot = slotKey;
+      try {
+        await this.options.runScan(reason);
+      } catch (error) {
+        this.handleScanError(error, reason, scheduledAt);
+        return;
       }
-      await this.options.saveState(state);
+      try {
+        state.lastAutomaticRunDate = dayKey(current);
+        if (reason === "scheduled") {
+          state.lastScheduledSlot = slotKey;
+        }
+        await this.options.saveState(state);
+      } catch (error) {
+        this.handleScanError(error, reason, scheduledAt);
+      }
     });
+  }
+
+  private handleScanError(error: unknown, reason: ScanReason, scheduledAt: Date): void {
+    if (this.options.onError) {
+      this.options.onError(error, reason, scheduledAt);
+      return;
+    }
+    console.error(`Daily Activity scheduled scan failed: ${reason}`, error, scheduledAt);
   }
 }

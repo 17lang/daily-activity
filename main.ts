@@ -1,6 +1,6 @@
 import { Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
 import { writeTodayManagedBlock } from "./src/diary-writer";
-import { normalizeDiaryDirectory } from "./src/path-resolver";
+import { ensureDiaryDirectorySafe, normalizeDiaryDirectory } from "./src/path-resolver";
 import { scanVault, type ScanState } from "./src/scanner";
 import { ScheduledScanService, type ScanReason, type SchedulerState } from "./src/scheduler";
 import { normalizeSettings, type DailyActivitySettings } from "./src/settings";
@@ -63,7 +63,9 @@ export default class DailyActivityPlugin extends Plugin {
   }
 
   async updateDiaryDirectory(input: string): Promise<void> {
-    this.settings = { diaryDirectory: normalizeDiaryDirectory(input) };
+    const diaryDirectory = normalizeDiaryDirectory(input);
+    await ensureDiaryDirectorySafe(this.app.vault, diaryDirectory);
+    this.settings = { diaryDirectory };
     await this.persist();
   }
 

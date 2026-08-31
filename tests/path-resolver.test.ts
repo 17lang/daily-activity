@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import * as resolverModule from "../src/path-resolver";
 import * as settingsModule from "../src/settings";
+import { ensureDiaryDirectorySafe } from "../src/path-resolver";
+import type { Vault } from "obsidian";
 
 type ResolverApi = {
   DEFAULT_DIARY_DIRECTORY: string;
@@ -38,5 +40,34 @@ describe("diary directory resolver", () => {
     expect(settings.normalizeSettings({ diaryDirectory: " Journal " })).toEqual({
       diaryDirectory: "Journal",
     });
+  });
+
+  it("rejects a diary directory that resolves outside the Vault root", async () => {
+    const vault = {
+      adapter: {
+        getBasePath: () => "/Users/ar/obsidian-vault",
+        getFilePath: (path: string) => `/Users/ar/link-target/${path}`,
+      },
+    } as unknown as Vault;
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).rejects.toThrow(
+      "Diary directory must resolve inside the Vault root.",
+    );
+  });
+
+  it("accepts a desktop adapter path resolving inside the Vault root", async () => {
+    const vault = {
+      adapter: {
+        getBasePath: () => "/Users/ar/obsidian-vault",
+        getFilePath: (path: string) => `/Users/ar/obsidian-vault/${path}`,
+      },
+    } as unknown as Vault;
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
+  });
+
+  it("gracefully skips symlink hardening checks on non-desktop adapters", async () => {
+    const vault = {
+      adapter: {},
+    } as unknown as Vault;
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
   });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as schedulerModule from "../src/scheduler";
 
 type SchedulerApi = {
@@ -72,5 +72,25 @@ describe("single-flight execution", () => {
     release?.();
     await expect(first).resolves.toBe("done");
     expect(calls).toBe(1);
+  });
+
+  it("captures scheduled scan failures and continues the next trigger", async () => {
+    const errors: unknown[] = [];
+    const state: { lastAutomaticRunDate?: string; lastScheduledSlot?: string } = {};
+    const scheduler = new schedulerModule.ScheduledScanService({
+      runScan: () => Promise.reject(new Error("scan failed")),
+      getState: () => state,
+      saveState: vi.fn(),
+      onError: (error) => errors.push(error),
+    });
+
+    const service = scheduler as unknown as { trigger: (reason: "scheduled", scheduledAt: Date) => Promise<void> };
+    const at = new Date("2026-08-31T12:30:00");
+    await expect(service.trigger("scheduled", at)).resolves.toBeUndefined();
+    await expect(service.trigger("scheduled", at)).resolves.toBeUndefined();
+
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toBeInstanceOf(Error);
+    expect(errors[0]).toMatchObject({ message: "scan failed" });
   });
 });

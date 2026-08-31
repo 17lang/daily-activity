@@ -38,4 +38,16 @@ describe("daily managed block", () => {
     expect(updated.match(new RegExp(writer.DIARY_MARK_BEGIN, "g"))?.length).toBe(1);
     expect(writer.replaceManagedBlock(updated, block)).toBe(updated);
   });
+
+  it("replaces legacy begin marker variants and removes duplicate managed blocks", () => {
+    const block = writer.renderManagedBlock({ notes: [{ path: "Notes/legacy.md", time: "12:30" }], boards: [], taskTransitions: [] });
+    const legacyBlock = `<!-- daily-activity:begin -- note from previous release -->\nold\n<!-- daily-activity:end -->`;
+    const existing = `# 2026-08-31\n\nBefore block\n\n${legacyBlock}\n\n手写说明\n\n${legacyBlock}\n`;
+    const updated = writer.replaceManagedBlock(existing, block);
+    expect(updated).toContain("Before block");
+    expect(updated).toContain("手写说明");
+    expect(updated).toContain(block);
+    expect(updated.match(new RegExp(writer.DIARY_MARK_BEGIN, "g"))?.length).toBe(1);
+    expect(updated.match(new RegExp("old", "g"))).toEqual(null);
+  });
 });
