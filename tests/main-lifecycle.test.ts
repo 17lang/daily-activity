@@ -50,6 +50,7 @@ function waitUntil(predicate: () => boolean, timeoutMs = 1000): Promise<void> {
 
 function createPluginHarness(initialData?: Partial<PersistedPluginData>) {
   const plugin = Object.create(DailyActivityPlugin.prototype) as PluginInstance;
+  const commands: Array<{ id: string; name: string; callback: () => unknown }> = [];
   const pluginState = plugin as unknown as {
     scanState: { initialized?: boolean; files?: Record<string, { mtime: number }> };
     schedulerState: Record<string, unknown>;
@@ -79,7 +80,9 @@ function createPluginHarness(initialData?: Partial<PersistedPluginData>) {
 
   (plugin as unknown as { app: { vault: object } }).app = { vault: {} };
   (plugin as unknown as { addSettingTab: (tab: unknown) => void }).addSettingTab = vi.fn();
-  (plugin as unknown as { addCommand: (command: unknown) => void }).addCommand = vi.fn();
+  (plugin as unknown as { addCommand: (command: unknown) => void }).addCommand = vi.fn((command) => {
+    commands.push(command as { id: string; name: string; callback: () => unknown });
+  });
   (plugin as unknown as { register: (callback: () => void) => void }).register = vi.fn();
   plugin.settings = { diaryDirectory: "X0.Diary" };
   pluginState.scanState = {
@@ -95,6 +98,7 @@ function createPluginHarness(initialData?: Partial<PersistedPluginData>) {
 
   return {
     plugin,
+    commands,
     persisted,
     saveData,
     loadData,
@@ -145,6 +149,54 @@ describe("plugin lifecycle", () => {
     expect(notices[0]).not.toContain("realpath");
     expect(notices[0]).not.toContain("lstat");
     expect(consoleError).toHaveBeenCalledWith("Daily Activity scan failed", rawError);
+  });
+
+  it("handles manual command failures at the command boundary without an unhandled rejection", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-31T08:00:00"));
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    const { plugin, commands, saveData } = createPluginHarness({
+      initialized: true,
+      files: { previous: { mtime: 1 } },
+      scheduler: { lastAutomaticRunDate: "2026-08-31" },
+      _scanGeneration: 1,
+    });
+    const rawError = new Error("realpath failed for /Users/ar/private/vault/X0.Diary: lstat EACCES");
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(scanner, "scanVault").mockRejectedValue(rawError);
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+
+    await (plugin as unknown as { onload: () => Promise<void> }).onload();
+    process.on("unhandledRejection", onUnhandledRejection);
+    try {
+      const command = commands.find((candidate) => candidate.id === "scan-daily-activity-now");
+      expect(command).toBeDefined();
+
+      const returned = command?.callback();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(returned).toBeUndefined();
+      expect(notices).toEqual(["Daily Activity scan failed. See the developer console for details."]);
+      expect(consoleError).toHaveBeenCalledWith("Daily Activity scan failed", rawError);
+      expect(unhandledRejections).toEqual([]);
+      expect(saveData).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", onUnhandledRejection);
+      (plugin as unknown as { onunload: () => void }).onunload();
+    }
   });
 
   it("commits the first automatic scan after restarting with a persisted generation greater than one", async () => {

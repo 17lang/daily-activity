@@ -64,7 +64,9 @@ export default class DailyActivityPlugin extends Plugin {
     this.addCommand({
       id: "scan-daily-activity-now",
       name: "Scan daily activity now",
-      callback: () => this.runScan("manual"),
+      callback: () => {
+        void this.runScan("manual").catch(() => undefined);
+      },
     });
 
     this.scheduler = new ScheduledScanService({

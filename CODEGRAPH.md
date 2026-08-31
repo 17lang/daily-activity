@@ -8,6 +8,7 @@
 - `src/task-tracker.ts`: native Markdown checkbox marker snapshots and transitions.
 - `src/diary-writer.ts`: current-day managed-block rendering, same-day activity merge/dedupe, and Vault API writes.
 - `src/path-resolver.ts` / `src/settings.ts`: normalized Vault-relative diary directory setting.
+- `manifest.json`: Obsidian community-plugin metadata; V1 is desktop-only (`isDesktopOnly: true`) because path safety depends on desktop file-system capabilities.
 - `tests/`: unit coverage for scheduler, classification, task tracking, scanning, managed blocks and settings normalization.
 
 Validation commands:
