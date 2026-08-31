@@ -34,7 +34,7 @@ npm test
 npm run build
 ```
 
-`npm run build` produces `main.js`. The build output, `manifest.json`, and the repository-root MIT license are required release assets, but release packaging and publication remain gated on independent review and QA.
+`npm run build` produces `main.js`. The build output, `manifest.json`, `versions.json`, and the repository-root MIT license are required release assets, but release packaging and publication remain gated on independent review and QA.
 
 ## Delivery gates
 
