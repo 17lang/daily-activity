@@ -332,6 +332,7 @@ describe("single-flight execution", () => {
   it("recovers from a hung old generation without blocking next generation", async () => {
     const errors: unknown[] = [];
     const runScanState: DeferredOperation[] = [];
+    const staleRecoveries: Array<{ staleGeneration: number; nextGeneration: number; timeoutMs: number }> = [];
     const runScan = vi.fn().mockImplementation(() => {
       let resolve: (() => void) | undefined;
       let reject: ((error: Error) => void) | undefined;
@@ -352,12 +353,12 @@ describe("single-flight execution", () => {
       getState: () => ({}),
       saveState,
       onError: (error) => errors.push(error),
+      onStaleScanRecovery: (details) => staleRecoveries.push(details),
     });
 
     service.start();
     await waitUntil(() => runScanState.length >= 1);
-    service.stop();
-    await service.start();
+    await service.handleResume();
 
     await waitUntil(() => runScanState.length >= 2);
     runScanState[1].resolve?.();
@@ -367,6 +368,8 @@ describe("single-flight execution", () => {
     expect(runScan).toHaveBeenCalledTimes(2);
     expect(errors).toHaveLength(0);
     expect(saveState).toHaveBeenCalledTimes(1);
+    expect(staleRecoveries).toHaveLength(1);
+    expect(staleRecoveries[0]).toMatchObject({ staleGeneration: 1, nextGeneration: 2, timeoutMs: 20 });
     expect(runScanState[0].done).toBeDefined();
   });
 

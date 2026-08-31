@@ -94,6 +94,11 @@ export interface ScheduledScanServiceOptions {
   getState: () => SchedulerState;
   saveState: (state: SchedulerState) => Promise<void>;
   onError?: (error: unknown, reason: ScanReason, scheduledAt: Date) => void;
+  onStaleScanRecovery?: (details: {
+    staleGeneration: number;
+    nextGeneration: number;
+    timeoutMs: number;
+  }) => void;
   staleRunRecoveryTimeoutMs?: number;
 }
 
@@ -267,6 +272,15 @@ export class ScheduledScanService {
         this.scanControllers.delete(activeGeneration);
       }
       this.flights.delete(activeGeneration);
+      const nextGeneration = this.generation;
+      this.options.onStaleScanRecovery?.({
+        staleGeneration: activeGeneration,
+        nextGeneration,
+        timeoutMs: this.staleRunRecoveryTimeoutMs,
+      });
+      console.warn(
+        `[Daily Activity] recovered from stale scan generation ${activeGeneration} after ${this.staleRunRecoveryTimeoutMs}ms; allowing generation ${nextGeneration} to continue.`,
+      );
       this.activeScanGeneration = undefined;
       this.activeScanPromise = undefined;
     }
