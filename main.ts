@@ -1,5 +1,5 @@
 import { Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
-import { writeTodayManagedBlock } from "./src/diary-writer";
+import { mergeDiaryBlockInputs, writeTodayManagedBlock, type DiaryBlockInput } from "./src/diary-writer";
 import { ensureDiaryDirectorySafe, normalizeDiaryDirectory } from "./src/path-resolver";
 import { scanVault, type ScanState } from "./src/scanner";
 import { ScheduledScanService, type ScanReason, type ScanRunContext, type SchedulerState } from "./src/scheduler";
@@ -9,6 +9,27 @@ interface PluginData extends ScanState {
   settings?: DailyActivitySettings;
   scheduler?: SchedulerState;
   _scanGeneration?: number;
+  dailyActivity?: Record<string, DiaryBlockInput>;
+}
+
+function localDayKey(date: Date): string {
+  return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
+}
+
+function normalizeDailyActivityByDate(input: PluginData["dailyActivity"] | undefined): Record<string, DiaryBlockInput> {
+  if (!input) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(input).map(([date, activity]) => [
+      date,
+      {
+        notes: activity.notes ?? [],
+        boards: activity.boards ?? [],
+        taskTransitions: activity.taskTransitions ?? [],
+      },
+    ]),
+  );
 }
 
 export default class DailyActivityPlugin extends Plugin {
@@ -18,6 +39,7 @@ export default class DailyActivityPlugin extends Plugin {
   private scheduler: ScheduledScanService | undefined;
   private scanStateGeneration = 0;
   private readonly stateCommitQueues = new Map<number, Promise<void>>();
+  private dailyActivityByDate: Record<string, DiaryBlockInput> = {};
 
   async onload(): Promise<void> {
     const stored = (await this.loadData()) as PluginData | null;
@@ -27,6 +49,7 @@ export default class DailyActivityPlugin extends Plugin {
       files: stored?.files ?? {},
     };
     this.schedulerState = stored?.scheduler ?? {};
+    this.dailyActivityByDate = normalizeDailyActivityByDate(stored?.dailyActivity);
     const loadedScanGeneration = stored?._scanGeneration;
     this.scanStateGeneration =
       typeof loadedScanGeneration === "number" && Number.isInteger(loadedScanGeneration)
@@ -98,13 +121,16 @@ export default class DailyActivityPlugin extends Plugin {
         return;
       }
       this.throwIfCancelled(context);
-      await writeTodayManagedBlock(this.app.vault, now, this.settings.diaryDirectory, result, {
+      const dayKey = localDayKey(now);
+      const todayActivity = mergeDiaryBlockInputs(this.dailyActivityByDate[dayKey], result);
+      const nextDailyActivityByDate = { ...this.dailyActivityByDate, [dayKey]: todayActivity };
+      await writeTodayManagedBlock(this.app.vault, now, this.settings.diaryDirectory, todayActivity, {
         signal: context?.signal,
         commitToken: context?.commitToken,
       });
       this.assertCanCommit(context);
       this.throwIfCancelled(context);
-      await this.commitScanState(nextScanState, context);
+      await this.commitScanState(nextScanState, context, nextDailyActivityByDate);
       if (reason === "manual") {
         new Notice("Daily Activity scan complete.");
       }
@@ -127,12 +153,14 @@ export default class DailyActivityPlugin extends Plugin {
       settings: this.settings,
       scheduler: this.schedulerState,
       _scanGeneration: this.scanStateGeneration,
+      dailyActivity: this.dailyActivityByDate,
     } satisfies PluginData);
   }
 
   private async persistWithGeneration(
     nextScanState: ScanState,
     nextSchedulerState: SchedulerState,
+    nextDailyActivityByDate = this.dailyActivityByDate,
     context?: Pick<ScanRunContext, "commitToken">,
   ): Promise<void> {
     const commitToken = context?.commitToken;
@@ -143,6 +171,7 @@ export default class DailyActivityPlugin extends Plugin {
         settings: this.settings,
         scheduler: nextSchedulerState,
         _scanGeneration: this.scanStateGeneration,
+        dailyActivity: nextDailyActivityByDate,
       } satisfies PluginData);
       return;
     }
@@ -179,22 +208,25 @@ export default class DailyActivityPlugin extends Plugin {
       settings: this.settings,
       scheduler: nextSchedulerState,
       _scanGeneration: nextGeneration,
+      dailyActivity: nextDailyActivityByDate,
     } satisfies PluginData);
   }
 
   private async commitScanState(
     nextScanState: ScanState,
     context?: Pick<ScanRunContext, "commitToken">,
+    nextDailyActivityByDate = this.dailyActivityByDate,
   ): Promise<void> {
     return this.commitState(context, async () => {
       if (!this.canCommit(context)) {
         return;
       }
-      await this.persistWithGeneration(nextScanState, this.schedulerState, context);
+      await this.persistWithGeneration(nextScanState, this.schedulerState, nextDailyActivityByDate, context);
       if (!this.canCommit(context)) {
         return;
       }
       this.scanState = { ...nextScanState };
+      this.dailyActivityByDate = { ...nextDailyActivityByDate };
       if (context?.commitToken) {
         this.scanStateGeneration = Math.max(this.scanStateGeneration, context.commitToken.generation);
       }
@@ -209,7 +241,7 @@ export default class DailyActivityPlugin extends Plugin {
       if (!this.canCommit(context)) {
         return;
       }
-      await this.persistWithGeneration(this.scanState, nextSchedulerState, context);
+      await this.persistWithGeneration(this.scanState, nextSchedulerState, this.dailyActivityByDate, context);
       if (!this.canCommit(context)) {
         return;
       }

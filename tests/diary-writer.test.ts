@@ -25,6 +25,22 @@ type WriterApi = {
       taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
     },
   ): Promise<void>;
+  mergeDiaryBlockInputs(
+    existing: {
+      notes: Array<{ path: string; time: string }>;
+      boards: Array<{ path: string; time: string }>;
+      taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
+    } | undefined,
+    incoming: {
+      notes: Array<{ path: string; time: string }>;
+      boards: Array<{ path: string; time: string }>;
+      taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
+    },
+  ): {
+    notes: Array<{ path: string; time: string }>;
+    boards: Array<{ path: string; time: string }>;
+    taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
+  };
 };
 
 const writer = writerModule as unknown as WriterApi;
@@ -39,6 +55,39 @@ async function createTempRoot(prefix: string): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), `daily-activity-writer-${prefix}-`));
   tempRoots.push(root);
   return root;
+}
+
+function createMemoryVault(vaultRoot: string, initialFiles: Record<string, string>) {
+  const files = new Map(Object.entries(initialFiles));
+  const folders = new Set<string>();
+  const vault = {
+    adapter: {
+      getBasePath: () => vaultRoot,
+      getFilePath: (path: string) => join(vaultRoot, path),
+    },
+    getAbstractFileByPath: (path: string) => {
+      if (files.has(path)) {
+        return fileFor(path);
+      }
+      if (folders.has(path)) {
+        return { path };
+      }
+      return null;
+    },
+    createFolder: async (path: string) => {
+      folders.add(path);
+      await mkdir(join(vaultRoot, path), { recursive: true });
+    },
+    create: async (path: string, content: string) => {
+      files.set(path, content);
+      return fileFor(path);
+    },
+    process: async (file: TFile, update: (content: string) => string) => {
+      files.set(file.path, update(files.get(file.path) ?? ""));
+    },
+  } as unknown as Vault;
+
+  return { vault, files };
 }
 
 afterEach(async () => {
@@ -83,6 +132,75 @@ describe("daily managed block", () => {
     expect(updated).toContain(block);
     expect(updated.match(new RegExp(writer.DIARY_MARK_BEGIN, "g"))?.length).toBe(1);
     expect(updated.match(new RegExp("old", "g"))).toEqual(null);
+  });
+
+  it("keeps existing same-day activity when a later scan has no new items", async () => {
+    vi.stubGlobal("require", createRequire(import.meta.url));
+    const vaultRoot = await createTempRoot("same-day-zero");
+    await mkdir(vaultRoot, { recursive: true });
+    const path = "X0.Diary/2026-08-31.md";
+    const existingBlock = writer.renderManagedBlock({
+      notes: [{ path: "Notes/plan.md", time: "09:10" }],
+      boards: [{ path: "Boards/roadmap.canvas", time: "09:12" }],
+      taskTransitions: [{ path: "Tasks/release.md", key: "Review", from: " ", to: "x" }],
+    });
+    const { vault, files } = createMemoryVault(vaultRoot, {
+      [path]: `# 2026-08-31\n\n用户手写前文\n\n${existingBlock}\n\n用户手写尾注\n`,
+    });
+
+    await writer.writeTodayManagedBlock(
+      vault,
+      new Date("2026-08-31T12:30:00"),
+      "X0.Diary",
+      { notes: [], boards: [], taskTransitions: [] },
+    );
+
+    const updated = files.get(path) ?? "";
+    expect(updated).toContain("用户手写前文");
+    expect(updated).toContain("用户手写尾注");
+    expect(updated).toContain("- 09:10 [[Notes/plan]]");
+    expect(updated).toContain("- 09:12 [[Boards/roadmap.canvas]]");
+    expect(updated).toContain("- [[Tasks/release]] · Review · [ ] → [x]");
+  });
+
+  it("accumulates new same-day activity and deduplicates by stable category keys", async () => {
+    vi.stubGlobal("require", createRequire(import.meta.url));
+    const vaultRoot = await createTempRoot("same-day-merge");
+    await mkdir(vaultRoot, { recursive: true });
+    const path = "X0.Diary/2026-08-31.md";
+    const existingBlock = writer.renderManagedBlock({
+      notes: [{ path: "Notes/plan.md", time: "09:10" }],
+      boards: [{ path: "Boards/roadmap.canvas", time: "09:12" }],
+      taskTransitions: [{ path: "Tasks/release.md", key: "Review", from: " ", to: "x" }],
+    });
+    const { vault, files } = createMemoryVault(vaultRoot, {
+      [path]: `# 2026-08-31\n\n${existingBlock}\n`,
+    });
+
+    await writer.writeTodayManagedBlock(
+      vault,
+      new Date("2026-08-31T12:30:00"),
+      "X0.Diary",
+      {
+        notes: [
+          { path: "Notes/plan.md", time: "10:05" },
+          { path: "Notes/new.md", time: "10:06" },
+        ],
+        boards: [{ path: "Boards/roadmap.canvas", time: "09:12" }],
+        taskTransitions: [
+          { path: "Tasks/release.md", key: "Review", from: " ", to: "x" },
+          { path: "Tasks/release.md", key: "Review", from: "x", to: " " },
+        ],
+      },
+    );
+
+    const updated = files.get(path) ?? "";
+    expect(updated).toContain("- 10:05 [[Notes/plan]]");
+    expect(updated).not.toContain("- 09:10 [[Notes/plan]]");
+    expect(updated).toContain("- 10:06 [[Notes/new]]");
+    expect(updated.match(/Boards\/roadmap\.canvas/g)?.length).toBe(1);
+    expect(updated.match(/Review · \[ \] → \[x]/g)?.length).toBe(1);
+    expect(updated.match(/Review · \[x] → \[ ]/g)?.length).toBe(1);
   });
 
   it("writes the managed block to the default desktop diary directory without node: dynamic imports", async () => {

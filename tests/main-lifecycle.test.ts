@@ -16,6 +16,11 @@ interface PersistedPluginData {
   settings: { diaryDirectory: string };
   scheduler?: unknown;
   _scanGeneration?: number;
+  dailyActivity?: Record<string, {
+    notes: Array<{ path: string; mtime: number; time: string }>;
+    boards: Array<{ path: string; mtime: number; time: string }>;
+    taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
+  }>;
 }
 
 interface TestToken {
@@ -50,6 +55,7 @@ function createPluginHarness(initialData?: Partial<PersistedPluginData>) {
     schedulerState: Record<string, unknown>;
     scanStateGeneration: number;
     stateCommitQueues: Map<number, Promise<void>>;
+    dailyActivityByDate: PersistedPluginData["dailyActivity"];
   };
 
   const persisted: PersistedPluginData[] = [];
@@ -83,6 +89,7 @@ function createPluginHarness(initialData?: Partial<PersistedPluginData>) {
   pluginState.schedulerState = {};
   pluginState.scanStateGeneration = onDisk._scanGeneration ?? 0;
   pluginState.stateCommitQueues = new Map();
+  pluginState.dailyActivityByDate = onDisk.dailyActivity ?? {};
   plugin.saveData = saveData;
   plugin.loadData = loadData;
 
@@ -231,6 +238,134 @@ describe("plugin lifecycle", () => {
     expect(restartedHarness.getOnDisk()._scanGeneration).toBe(7);
     expect(restartedHarness.getOnDisk().files).toMatchObject(automaticResult.state.files);
     expect(restartedHarness.getOnDisk().scheduler).toMatchObject({ lastAutomaticRunDate: "2026-08-31" });
+  });
+
+  it("persists same-day cumulative activity across repeated scans when the second scan has no delta", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-31T12:30:00"));
+    const { plugin, getOnDisk } = createPluginHarness({
+      initialized: true,
+      files: { previous: { mtime: 1 } },
+    });
+    const firstResult = {
+      baselineCreated: false,
+      state: { initialized: true, files: { note: { mtime: 2 } } },
+      notes: [{ path: "Notes/plan.md", mtime: 2, time: "09:10" }],
+      boards: [{ path: "Boards/roadmap.canvas", mtime: 3, time: "09:12" }],
+      taskTransitions: [{ path: "Tasks/release.md", key: "Review", from: " " as const, to: "x" as const }],
+    };
+    const secondResult = {
+      baselineCreated: false,
+      state: { initialized: true, files: { note: { mtime: 2 } } },
+      notes: [],
+      boards: [],
+      taskTransitions: [],
+    };
+    vi.spyOn(scanner, "scanVault")
+      .mockResolvedValueOnce(firstResult)
+      .mockResolvedValueOnce(secondResult);
+    const writeTodayManagedBlock = vi.spyOn(diaryWriter, "writeTodayManagedBlock").mockResolvedValue(undefined);
+
+    await (plugin as unknown as { runScan: Function }).runScan("manual");
+    await (plugin as unknown as { runScan: Function }).runScan("manual");
+
+    const expectedActivity = {
+      notes: [{ path: "Notes/plan.md", mtime: 2, time: "09:10" }],
+      boards: [{ path: "Boards/roadmap.canvas", mtime: 3, time: "09:12" }],
+      taskTransitions: [{ path: "Tasks/release.md", key: "Review", from: " " as const, to: "x" as const }],
+    };
+    expect(writeTodayManagedBlock).toHaveBeenCalledTimes(2);
+    expect(writeTodayManagedBlock.mock.calls[1][3]).toEqual(expectedActivity);
+    expect(getOnDisk().dailyActivity?.["2026-08-31"]).toEqual(expectedActivity);
+  });
+
+  it("accumulates new same-day scan deltas by category without duplicating stable entries", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-31T12:30:00"));
+    const { plugin, getOnDisk } = createPluginHarness({
+      initialized: true,
+      files: { previous: { mtime: 1 } },
+    });
+    const firstResult = {
+      baselineCreated: false,
+      state: { initialized: true, files: { first: { mtime: 2 } } },
+      notes: [{ path: "Notes/plan.md", mtime: 2, time: "09:10" }],
+      boards: [{ path: "Boards/roadmap.canvas", mtime: 3, time: "09:12" }],
+      taskTransitions: [{ path: "Tasks/release.md", key: "Review", from: " " as const, to: "x" as const }],
+    };
+    const secondResult = {
+      baselineCreated: false,
+      state: { initialized: true, files: { second: { mtime: 4 } } },
+      notes: [
+        { path: "Notes/plan.md", mtime: 4, time: "10:05" },
+        { path: "Notes/new.md", mtime: 5, time: "10:06" },
+      ],
+      boards: [{ path: "Boards/roadmap.canvas", mtime: 3, time: "09:12" }],
+      taskTransitions: [
+        { path: "Tasks/release.md", key: "Review", from: " " as const, to: "x" as const },
+        { path: "Tasks/release.md", key: "Review", from: "x" as const, to: " " as const },
+      ],
+    };
+    vi.spyOn(scanner, "scanVault")
+      .mockResolvedValueOnce(firstResult)
+      .mockResolvedValueOnce(secondResult);
+    const writeTodayManagedBlock = vi.spyOn(diaryWriter, "writeTodayManagedBlock").mockResolvedValue(undefined);
+
+    await (plugin as unknown as { runScan: Function }).runScan("manual");
+    await (plugin as unknown as { runScan: Function }).runScan("manual");
+
+    const cumulative = writeTodayManagedBlock.mock.calls[1][3];
+    expect(cumulative.notes).toEqual([
+      { path: "Notes/plan.md", mtime: 4, time: "10:05" },
+      { path: "Notes/new.md", mtime: 5, time: "10:06" },
+    ]);
+    expect(cumulative.boards).toEqual([{ path: "Boards/roadmap.canvas", mtime: 3, time: "09:12" }]);
+    expect(cumulative.taskTransitions).toEqual([
+      { path: "Tasks/release.md", key: "Review", from: " " as const, to: "x" as const },
+      { path: "Tasks/release.md", key: "Review", from: "x" as const, to: " " as const },
+    ]);
+    expect(getOnDisk().dailyActivity?.["2026-08-31"]).toEqual(cumulative);
+  });
+
+  it("keeps daily activity accumulation isolated by local diary day", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-09-01T08:00:00"));
+    const { plugin, getOnDisk } = createPluginHarness({
+      initialized: true,
+      files: { previous: { mtime: 1 } },
+      dailyActivity: {
+        "2026-08-31": {
+          notes: [{ path: "Notes/yesterday.md", mtime: 2, time: "23:00" }],
+          boards: [],
+          taskTransitions: [],
+        },
+      },
+    });
+    const todayResult = {
+      baselineCreated: false,
+      state: { initialized: true, files: { today: { mtime: 3 } } },
+      notes: [{ path: "Notes/today.md", mtime: 3, time: "08:00" }],
+      boards: [],
+      taskTransitions: [],
+    };
+    vi.spyOn(scanner, "scanVault").mockResolvedValue(todayResult);
+    const writeTodayManagedBlock = vi.spyOn(diaryWriter, "writeTodayManagedBlock").mockResolvedValue(undefined);
+
+    await (plugin as unknown as { runScan: Function }).runScan("manual");
+
+    expect(writeTodayManagedBlock.mock.calls[0][3]).toEqual({
+      notes: [{ path: "Notes/today.md", mtime: 3, time: "08:00" }],
+      boards: [],
+      taskTransitions: [],
+    });
+    expect(getOnDisk().dailyActivity?.["2026-08-31"]?.notes).toEqual([
+      { path: "Notes/yesterday.md", mtime: 2, time: "23:00" },
+    ]);
+    expect(getOnDisk().dailyActivity?.["2026-09-01"]).toEqual({
+      notes: [{ path: "Notes/today.md", mtime: 3, time: "08:00" }],
+      boards: [],
+      taskTransitions: [],
+    });
   });
 
   it("prevents stale generation state from being finalized before newer generation commits", async () => {

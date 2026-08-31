@@ -32,6 +32,117 @@ function renderFileCategory(title: string, items: TimedFile[]): string[] {
   return lines;
 }
 
+function firstManagedBlock(content: string): string | undefined {
+  MANAGED_BLOCK.lastIndex = 0;
+  return MANAGED_BLOCK.exec(content)?.[0];
+}
+
+function pathFromLink(linkTarget: string, defaultMarkdownExtension: boolean): string {
+  const path = linkTarget.split("|", 1)[0].split("#", 1)[0];
+  if (defaultMarkdownExtension && !/\.[^/.]+$/.test(path)) {
+    return `${path}.md`;
+  }
+  return path;
+}
+
+function mergeTimedFiles(existing: TimedFile[] | undefined, incoming: TimedFile[] | undefined): TimedFile[] {
+  const byPath = new Map<string, TimedFile>();
+  for (const item of [...(existing ?? []), ...(incoming ?? [])]) {
+    const current = byPath.get(item.path);
+    if (!current || item.time.localeCompare(current.time) > 0) {
+      byPath.set(item.path, { path: item.path, mtime: item.mtime, time: item.time });
+    }
+  }
+  return [...byPath.values()];
+}
+
+function taskTransitionKey(transition: LocatedTaskTransition): string {
+  return [transition.path, transition.key, transition.from, transition.to].join("\u0000");
+}
+
+function mergeTaskTransitions(
+  existing: LocatedTaskTransition[] | undefined,
+  incoming: LocatedTaskTransition[] | undefined,
+): LocatedTaskTransition[] {
+  const byKey = new Map<string, LocatedTaskTransition>();
+  for (const transition of [...(existing ?? []), ...(incoming ?? [])]) {
+    byKey.set(taskTransitionKey(transition), { ...transition });
+  }
+  return [...byKey.values()];
+}
+
+export function mergeDiaryBlockInputs(
+  existing: DiaryBlockInput | undefined,
+  incoming: DiaryBlockInput,
+): DiaryBlockInput {
+  return {
+    notes: mergeTimedFiles(existing?.notes, incoming.notes),
+    boards: mergeTimedFiles(existing?.boards, incoming.boards),
+    taskTransitions: mergeTaskTransitions(existing?.taskTransitions, incoming.taskTransitions),
+  };
+}
+
+function parseManagedBlock(block: string | undefined): DiaryBlockInput {
+  const parsed: DiaryBlockInput = { notes: [], boards: [], taskTransitions: [] };
+  if (!block) {
+    return parsed;
+  }
+
+  let section: "notes" | "boards" | "tasks" | undefined;
+  for (const line of block.split("\n")) {
+    if (line === "### 笔记") {
+      section = "notes";
+      continue;
+    }
+    if (line === "### 白板、画布与脑图") {
+      section = "boards";
+      continue;
+    }
+    if (line === "### 任务状态相关变动") {
+      section = "tasks";
+      continue;
+    }
+    if (!section || line === "- 无") {
+      continue;
+    }
+
+    if (section === "notes" || section === "boards") {
+      const match = /^- (\d{2}:\d{2}) \[\[([^\]]+)]]$/.exec(line);
+      if (!match) {
+        continue;
+      }
+      const [, time, linkTarget] = match;
+      const path = pathFromLink(linkTarget, section === "notes");
+      const item = { path, mtime: 0, time };
+      if (section === "notes") {
+        parsed.notes.push(item);
+      } else {
+        parsed.boards.push(item);
+      }
+      continue;
+    }
+
+    const match = /^- \[\[([^\]]+)]] · (.*) · \[(.*)] → \[(.*)]$/.exec(line);
+    if (!match) {
+      continue;
+    }
+    const [, linkTarget, key, from, to] = match;
+    parsed.taskTransitions.push({
+      path: pathFromLink(linkTarget, true),
+      key,
+      from: from as LocatedTaskTransition["from"],
+      to: to as LocatedTaskTransition["to"],
+    });
+  }
+
+  return parsed;
+}
+
+function mergeWithExistingManagedBlock(existing: string, incoming: DiaryBlockInput): DiaryBlockInput {
+  const parsed = parseManagedBlock(firstManagedBlock(existing));
+  return mergeDiaryBlockInputs(parsed, incoming);
+}
+
 export function renderManagedBlock(input: DiaryBlockInput): string {
   const lines = [DIARY_MARK_BEGIN, "## 🕐 活动足迹（自动记录）", ""];
   lines.push(...renderFileCategory("笔记", input.notes), "");
@@ -129,7 +240,7 @@ export async function writeTodayManagedBlock(
     throwIfCannotCommit(signal, commitToken);
     await vault.process(existing, (content) => {
       throwIfCannotCommit(signal, commitToken);
-      return replaceManagedBlock(content, block);
+      return replaceManagedBlock(content, renderManagedBlock(mergeWithExistingManagedBlock(content, input)));
     });
     return;
   }
