@@ -17,6 +17,32 @@ type SchedulerApi = {
 
 const scheduler = schedulerModule as unknown as SchedulerApi;
 
+function waitTick(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+type DeferredOperation = {
+  resolve?: () => void;
+  reject?: (error: Error) => void;
+  done: Promise<void>;
+};
+
+async function waitUntil(
+  predicate: () => boolean,
+  timeoutMs = 1000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return;
+    }
+    await waitTick();
+  }
+  throw new Error("Timed out while waiting for scheduler condition");
+}
+
 describe("schedule normalization", () => {
   it("keeps the two default scan points", () => {
     expect(scheduler.DEFAULT_SCAN_TIMES).toEqual([750, 1439]);
@@ -124,5 +150,88 @@ describe("single-flight execution", () => {
     expect(errors).toHaveLength(2);
     expect(errors[0]).toBeInstanceOf(Error);
     expect(errors[0]).toMatchObject({ message: "scan failed" });
+  });
+
+  it("does not re-arm or write state after stop while scan is in flight", async () => {
+    const errors: unknown[] = [];
+    const runScanState: DeferredOperation[] = [];
+    const runScan = vi.fn().mockImplementation(() => {
+      const operation = (async () => {
+        await waitTick();
+        throw new Error("scan failed after stop");
+      })();
+      runScanState.push({ done: operation.catch(() => undefined) });
+      return operation;
+    });
+    const saveState = vi.fn().mockResolvedValue(undefined);
+
+    const service = new schedulerModule.ScheduledScanService({
+      times: [0],
+      now: () => new Date(2026, 7, 31, 0, 0, 0, 0),
+      runScan,
+      getState: () => ({}),
+      saveState,
+      onError: (error) => errors.push(error),
+    });
+
+    service.start();
+    await waitUntil(() => runScanState.length >= 1);
+    expect(runScan).toHaveBeenCalledTimes(1);
+
+    service.stop();
+    await runScanState[0].done;
+    await waitTick();
+    await waitTick();
+
+    expect(errors).toHaveLength(0);
+    expect(saveState).toHaveBeenCalledTimes(0);
+    expect(runScan).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports restart after stop with a fresh generation and a new effective schedule", async () => {
+    const runScanState: DeferredOperation[] = [];
+    const runScan = vi.fn().mockImplementation(() => {
+      let done: (() => void) | undefined;
+      const donePromise = new Promise<void>((resolve) => {
+        done = resolve;
+      });
+      const state: DeferredOperation = { done: donePromise };
+      const deferred = new Promise<void>((resolve) => {
+        state.resolve = resolve;
+      });
+      void deferred.catch(() => {});
+      void deferred.finally(() => done?.());
+      runScanState.push(state);
+      return deferred;
+    });
+    const saveState = vi.fn().mockResolvedValue(undefined);
+
+    const service = new schedulerModule.ScheduledScanService({
+      times: [0],
+      now: () => new Date(2026, 7, 31, 0, 0, 0, 0),
+      runScan,
+      getState: () => ({}),
+      saveState,
+    });
+
+    service.start();
+    await waitUntil(() => runScanState.length >= 1);
+    expect(runScan).toHaveBeenCalledTimes(1);
+    expect(saveState).toHaveBeenCalledTimes(0);
+
+    service.stop();
+    runScanState[0].resolve?.();
+    await runScanState[0].done;
+    await waitTick();
+    await waitTick();
+    await waitUntil(() => saveState.mock.calls.length === 0);
+    expect(saveState).toHaveBeenCalledTimes(0);
+
+    await service.start();
+    await waitUntil(() => runScanState.length >= 2);
+    expect(runScan).toHaveBeenCalledTimes(2);
+    runScanState[1].resolve?.();
+    await waitUntil(() => saveState.mock.calls.length === 1);
+    expect(saveState).toHaveBeenCalledTimes(1);
   });
 });

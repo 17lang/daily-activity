@@ -90,7 +90,8 @@ export class ScheduledScanService {
   private readonly times: number[];
   private readonly now: () => Date;
   private readonly flight = new SingleFlight();
-  private timer: number | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private generation = 0;
 
   constructor(private readonly options: ScheduledScanServiceOptions) {
     this.times = normalizeScanTimes(options.times ?? DEFAULT_SCAN_TIMES, options.minGapMinutes ?? 60);
@@ -98,6 +99,7 @@ export class ScheduledScanService {
   }
 
   async start(): Promise<void> {
+    this.generation += 1;
     try {
       await this.catchUpIfNeeded();
     } catch (error) {
@@ -107,6 +109,7 @@ export class ScheduledScanService {
   }
 
   async handleResume(): Promise<void> {
+    this.generation += 1;
     try {
       await this.catchUpIfNeeded();
     } catch (error) {
@@ -116,34 +119,69 @@ export class ScheduledScanService {
   }
 
   stop(): void {
+    this.generation += 1;
+    this.clearTimer();
+  }
+
+  private isActive(generation: number): boolean {
+    return this.generation === generation;
+  }
+
+  private clearTimer(): void {
     if (this.timer !== undefined) {
-      window.clearTimeout(this.timer);
+      globalThis.clearTimeout(this.timer);
       this.timer = undefined;
     }
   }
 
   private async catchUpIfNeeded(): Promise<void> {
+    const generation = this.generation;
+    if (!this.isActive(generation)) {
+      return;
+    }
     const now = this.now();
     if (!shouldCatchUp(now, this.times, this.options.getState())) {
       return;
     }
-    await this.trigger("catch-up", now);
+    await this.trigger("catch-up", now, generation);
   }
 
   private scheduleNext(): void {
-    this.stop();
+    const generation = this.generation;
+    if (!this.isActive(generation)) {
+      return;
+    }
+    this.clearTimer();
     const now = this.now();
     const next = nextScheduledTime(now, this.times);
-    this.timer = window.setTimeout(() => {
-      void this.trigger("scheduled", next).finally(() => this.scheduleNext());
+    this.timer = globalThis.setTimeout(() => {
+      if (!this.isActive(generation)) {
+        return;
+      }
+      void this.trigger("scheduled", next, generation).finally(() => {
+        if (!this.isActive(generation)) {
+          return;
+        }
+        this.scheduleNext();
+      });
     }, Math.max(0, next.getTime() - now.getTime()));
   }
 
-  private trigger(reason: ScanReason, scheduledAt: Date): Promise<void> {
+  private trigger(
+    reason: ScanReason,
+    scheduledAt: Date,
+    generation: number = this.generation,
+  ): Promise<void> {
     return this.flight.run(async () => {
+      if (!this.isActive(generation)) {
+        return;
+      }
       try {
         const state = { ...this.options.getState() };
         const current = this.now();
+        if (!this.isActive(generation)) {
+          return;
+        }
         if (reason === "catch-up" && !shouldCatchUp(current, this.times, state)) {
           return;
         }
@@ -156,10 +194,18 @@ export class ScheduledScanService {
         if (reason === "scheduled") {
           state.lastScheduledSlot = slotKey;
         }
+        if (!this.isActive(generation)) {
+          return;
+        }
         await this.options.runScan(reason);
+        if (!this.isActive(generation)) {
+          return;
+        }
         await this.options.saveState(state);
       } catch (error) {
-        this.handleScanError(error, reason, scheduledAt);
+        if (this.isActive(generation)) {
+          this.handleScanError(error, reason, scheduledAt);
+        }
         return;
       }
     });
