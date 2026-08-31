@@ -114,8 +114,7 @@ export default class DailyActivityPlugin extends Plugin {
       }
       console.error("Daily Activity scan failed", error);
       if (reason === "manual") {
-        const message = error instanceof Error ? error.message : "See the developer console for details.";
-        new Notice(`Daily Activity scan failed: ${message}`);
+        new Notice("Daily Activity scan failed. See the developer console for details.");
       }
       throw error;
     }

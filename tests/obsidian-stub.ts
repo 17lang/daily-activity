@@ -12,4 +12,10 @@ export class TFolder {
 export class Plugin {}
 export class PluginSettingTab {}
 export class Setting {}
-export class Notice {}
+export const notices: string[] = [];
+
+export class Notice {
+  constructor(message: string) {
+    notices.push(message);
+  }
+}

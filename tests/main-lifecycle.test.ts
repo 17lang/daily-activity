@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as diaryWriter from "../src/diary-writer";
 import * as scanner from "../src/scanner";
 import DailyActivityPlugin from "../main.ts";
+import { notices } from "./obsidian-stub";
 
 type PluginInstance = DailyActivityPlugin & {
   saveData: (value: unknown) => Promise<void>;
@@ -100,6 +101,7 @@ function createPluginHarness(initialData?: Partial<PersistedPluginData>) {
 }
 
 afterEach(() => {
+  notices.splice(0, notices.length);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -118,6 +120,24 @@ describe("plugin lifecycle", () => {
 
     expect(stop).toHaveBeenCalledOnce();
     expect(plugin.scheduler).toBeUndefined();
+  });
+
+  it("does not expose raw filesystem details in the manual scan failure notice", async () => {
+    const { plugin } = createPluginHarness({
+      initialized: true,
+      files: { previous: { mtime: 1 } },
+    });
+    const rawError = new Error("realpath failed for /Users/ar/private/vault/X0.Diary: lstat EACCES");
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(scanner, "scanVault").mockRejectedValue(rawError);
+
+    await expect((plugin as unknown as { runScan: Function }).runScan("manual")).rejects.toBe(rawError);
+
+    expect(notices).toEqual(["Daily Activity scan failed. See the developer console for details."]);
+    expect(notices[0]).not.toContain("/Users/ar/private");
+    expect(notices[0]).not.toContain("realpath");
+    expect(notices[0]).not.toContain("lstat");
+    expect(consoleError).toHaveBeenCalledWith("Daily Activity scan failed", rawError);
   });
 
   it("commits the first automatic scan after restarting with a persisted generation greater than one", async () => {
