@@ -96,7 +96,7 @@ export interface ScheduledScanServiceOptions {
   now?: () => Date;
   runScan: (reason: ScanReason, context?: ScanRunContext) => Promise<void>;
   getState: () => SchedulerState;
-  saveState: (state: SchedulerState) => Promise<void>;
+  saveState: (state: SchedulerState, context?: ScanRunContext) => Promise<void>;
   onError?: (error: unknown, reason: ScanReason, scheduledAt: Date) => void;
   onStaleScanRecovery?: (details: {
     staleGeneration: number;
@@ -379,7 +379,12 @@ export class ScheduledScanService {
           if (!this.isActive(generation)) {
             return;
           }
-          await this.options.saveState(state);
+          await this.options.saveState(state, {
+            generation,
+            signal: controller.signal,
+            scheduledAt,
+            commitToken,
+          });
         } catch (error) {
           if (this.isActive(generation) && !this.isAbortError(error)) {
             this.handleScanError(error, reason, scheduledAt);

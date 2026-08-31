@@ -8,6 +8,7 @@ import { normalizeSettings, type DailyActivitySettings } from "./src/settings";
 interface PluginData extends ScanState {
   settings?: DailyActivitySettings;
   scheduler?: SchedulerState;
+  _scanGeneration?: number;
 }
 
 export default class DailyActivityPlugin extends Plugin {
@@ -15,6 +16,8 @@ export default class DailyActivityPlugin extends Plugin {
   private scanState: ScanState = {};
   private schedulerState: SchedulerState = {};
   private scheduler: ScheduledScanService | undefined;
+  private scanStateGeneration = 0;
+  private readonly stateCommitQueues = new Map<number, Promise<void>>();
 
   async onload(): Promise<void> {
     const stored = (await this.loadData()) as PluginData | null;
@@ -24,6 +27,11 @@ export default class DailyActivityPlugin extends Plugin {
       files: stored?.files ?? {},
     };
     this.schedulerState = stored?.scheduler ?? {};
+    const loadedScanGeneration = stored?._scanGeneration;
+    this.scanStateGeneration =
+      typeof loadedScanGeneration === "number" && Number.isInteger(loadedScanGeneration)
+        ? loadedScanGeneration
+        : 0;
 
     this.addSettingTab(new DailyActivitySettingTab(this));
     this.addCommand({
@@ -35,9 +43,8 @@ export default class DailyActivityPlugin extends Plugin {
     this.scheduler = new ScheduledScanService({
       runScan: (reason, context) => this.runScan(reason, context),
       getState: () => this.schedulerState,
-      saveState: async (state) => {
-        this.schedulerState = { ...state };
-        await this.persist();
+      saveState: async (state, context) => {
+        await this.commitSchedulerState(state, context);
       },
     });
     const resume = () => {
@@ -81,20 +88,14 @@ export default class DailyActivityPlugin extends Plugin {
         commitToken: context?.commitToken,
       });
       const nextScanState = result.state;
-      this.assertCanCommit(context);
-      this.throwIfCancelled(context);
       if (result.baselineCreated) {
-        this.assertCanCommit(context);
         this.throwIfCancelled(context);
-        this.scanState = nextScanState;
-        await this.persist();
+        await this.commitScanState(nextScanState, context);
         if (reason === "manual") {
           new Notice("Daily Activity baseline created. The next scan records new changes.");
         }
         return;
       }
-      this.assertCanCommit(context);
-      this.scanState = nextScanState;
       this.throwIfCancelled(context);
       await writeTodayManagedBlock(this.app.vault, now, this.settings.diaryDirectory, result, {
         signal: context?.signal,
@@ -102,9 +103,7 @@ export default class DailyActivityPlugin extends Plugin {
       });
       this.assertCanCommit(context);
       this.throwIfCancelled(context);
-      await this.persist();
-      this.assertCanCommit(context);
-      this.throwIfCancelled(context);
+      await this.commitScanState(nextScanState, context);
       if (reason === "manual") {
         new Notice("Daily Activity scan complete.");
       }
@@ -126,7 +125,132 @@ export default class DailyActivityPlugin extends Plugin {
       files: this.scanState.files ?? {},
       settings: this.settings,
       scheduler: this.schedulerState,
+      _scanGeneration: this.scanStateGeneration,
     } satisfies PluginData);
+  }
+
+  private async persistWithGeneration(
+    nextScanState: ScanState,
+    nextSchedulerState: SchedulerState,
+    context?: Pick<ScanRunContext, "commitToken">,
+  ): Promise<void> {
+    const commitToken = context?.commitToken;
+    if (!commitToken) {
+      await this.saveData({
+        initialized: nextScanState.initialized ?? false,
+        files: nextScanState.files ?? {},
+        settings: this.settings,
+        scheduler: nextSchedulerState,
+      } satisfies PluginData);
+      return;
+    }
+
+    this.scanStateGeneration = Math.max(this.scanStateGeneration, commitToken.generation);
+    if (!this.canCommit(context)) {
+      return;
+    }
+
+    const nextGeneration = Math.max(commitToken.generation, this.scanStateGeneration);
+
+    for (let check = 0; check < 2; check += 1) {
+      if (!this.canCommit(context)) {
+        return;
+      }
+
+      const existing = ((await this.loadData()) as PluginData | null) ?? {};
+      const existingGeneration =
+        typeof existing._scanGeneration === "number" && Number.isInteger(existing._scanGeneration)
+          ? existing._scanGeneration
+          : -1;
+      if (nextGeneration < existingGeneration) {
+        return;
+      }
+
+      if (check < 1) {
+        await Promise.resolve();
+      }
+    }
+
+    await this.saveData({
+      initialized: nextScanState.initialized ?? false,
+      files: nextScanState.files ?? {},
+      settings: this.settings,
+      scheduler: nextSchedulerState,
+      _scanGeneration: nextGeneration,
+    } satisfies PluginData);
+  }
+
+  private async commitScanState(
+    nextScanState: ScanState,
+    context?: Pick<ScanRunContext, "commitToken">,
+  ): Promise<void> {
+    return this.commitState(context, async () => {
+      if (!this.canCommit(context)) {
+        return;
+      }
+      await this.persistWithGeneration(nextScanState, this.schedulerState, context);
+      if (!this.canCommit(context)) {
+        return;
+      }
+      this.scanState = { ...nextScanState };
+      if (context?.commitToken) {
+        this.scanStateGeneration = Math.max(this.scanStateGeneration, context.commitToken.generation);
+      }
+    });
+  }
+
+  private async commitSchedulerState(
+    nextSchedulerState: SchedulerState,
+    context?: Pick<ScanRunContext, "commitToken">,
+  ): Promise<void> {
+    return this.commitState(context, async () => {
+      if (!this.canCommit(context)) {
+        return;
+      }
+      await this.persistWithGeneration(this.scanState, nextSchedulerState, context);
+      if (!this.canCommit(context)) {
+        return;
+      }
+      this.schedulerState = { ...nextSchedulerState };
+    });
+  }
+
+  private commitState(
+    context: Pick<ScanRunContext, "commitToken"> | undefined,
+    apply: () => Promise<void>,
+  ): Promise<void> {
+    const commitToken = context?.commitToken;
+    if (!commitToken) {
+      return apply();
+    }
+
+    const generation = commitToken.generation;
+    this.scanStateGeneration = Math.max(this.scanStateGeneration, generation);
+    const base = this.stateCommitQueues.get(generation) ?? Promise.resolve();
+    const next = base.then(async () => {
+      await Promise.resolve();
+      if (!this.canCommit(context)) {
+        return;
+      }
+      await apply();
+    });
+
+    const cleanup = next.finally(() => {
+      if (this.stateCommitQueues.get(generation) === next) {
+        this.stateCommitQueues.delete(generation);
+      }
+    });
+
+    this.stateCommitQueues.set(generation, cleanup);
+    return next;
+  }
+
+  private canCommit(context?: Pick<ScanRunContext, "commitToken">): boolean {
+    const commitToken = context?.commitToken;
+    if (!commitToken) {
+      return true;
+    }
+    return commitToken.active && commitToken.generation === this.scanStateGeneration;
   }
 
   private throwIfCancelled(context?: Pick<ScanRunContext, "signal">): void {
