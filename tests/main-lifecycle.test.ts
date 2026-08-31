@@ -42,7 +42,7 @@ function waitUntil(predicate: () => boolean, timeoutMs = 1000): Promise<void> {
   })();
 }
 
-function createPluginHarness() {
+function createPluginHarness(initialData?: Partial<PersistedPluginData>) {
   const plugin = Object.create(DailyActivityPlugin.prototype) as PluginInstance;
   const pluginState = plugin as unknown as {
     scanState: { initialized?: boolean; files?: Record<string, { mtime: number }> };
@@ -57,6 +57,7 @@ function createPluginHarness() {
     files: {},
     settings: { diaryDirectory: "X0.Diary" },
     _scanGeneration: 0,
+    ...initialData,
   };
   let saveDataBehavior = async (value: unknown) => {
     const current = value as PersistedPluginData;
@@ -70,10 +71,16 @@ function createPluginHarness() {
   const loadData = vi.fn(async () => onDisk);
 
   (plugin as unknown as { app: { vault: object } }).app = { vault: {} };
+  (plugin as unknown as { addSettingTab: (tab: unknown) => void }).addSettingTab = vi.fn();
+  (plugin as unknown as { addCommand: (command: unknown) => void }).addCommand = vi.fn();
+  (plugin as unknown as { register: (callback: () => void) => void }).register = vi.fn();
   plugin.settings = { diaryDirectory: "X0.Diary" };
-  pluginState.scanState = {};
+  pluginState.scanState = {
+    initialized: onDisk.initialized,
+    files: onDisk.files,
+  };
   pluginState.schedulerState = {};
-  pluginState.scanStateGeneration = 0;
+  pluginState.scanStateGeneration = onDisk._scanGeneration ?? 0;
   pluginState.stateCommitQueues = new Map();
   plugin.saveData = saveData;
   plugin.loadData = loadData;
@@ -83,6 +90,9 @@ function createPluginHarness() {
     persisted,
     saveData,
     loadData,
+    getOnDisk() {
+      return onDisk;
+    },
     setSaveDataBehavior(behavior: (value: unknown) => Promise<void>) {
       saveDataBehavior = behavior;
     },
@@ -91,6 +101,8 @@ function createPluginHarness() {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("plugin lifecycle", () => {
@@ -106,6 +118,99 @@ describe("plugin lifecycle", () => {
 
     expect(stop).toHaveBeenCalledOnce();
     expect(plugin.scheduler).toBeUndefined();
+  });
+
+  it("commits the first automatic scan after restarting with a persisted generation greater than one", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-31T13:00:00"));
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    const { plugin, persisted, getOnDisk } = createPluginHarness({
+      initialized: true,
+      files: { previous: { mtime: 1 } },
+      scheduler: {},
+      _scanGeneration: 7,
+    });
+    const result = {
+      baselineCreated: false,
+      state: { initialized: true, files: { latest: { mtime: 2 } } },
+      notes: [],
+      boards: [],
+      taskTransitions: [],
+    };
+    const scanVault = vi.spyOn(scanner, "scanVault").mockResolvedValue(result);
+    const writeTodayManagedBlock = vi.spyOn(diaryWriter, "writeTodayManagedBlock").mockResolvedValue(undefined);
+
+    await (plugin as unknown as { onload: () => Promise<void> }).onload();
+    (plugin as unknown as { onunload: () => void }).onunload();
+
+    expect(scanVault).toHaveBeenCalledOnce();
+    expect(writeTodayManagedBlock).toHaveBeenCalledOnce();
+    expect(persisted).toHaveLength(2);
+    expect(getOnDisk()._scanGeneration).toBe(8);
+    expect(getOnDisk().files).toMatchObject(result.state.files);
+    expect(getOnDisk().scheduler).toMatchObject({ lastAutomaticRunDate: "2026-08-31" });
+  });
+
+  it("preserves generation after manual scan and allows the next restarted automatic scan to commit", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-31T13:00:00"));
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    const manualResult = {
+      baselineCreated: false,
+      state: { initialized: true, files: { manual: { mtime: 2 } } },
+      notes: [],
+      boards: [],
+      taskTransitions: [],
+    };
+    const automaticResult = {
+      baselineCreated: false,
+      state: { initialized: true, files: { automatic: { mtime: 3 } } },
+      notes: [],
+      boards: [],
+      taskTransitions: [],
+    };
+    const scanVault = vi.spyOn(scanner, "scanVault")
+      .mockResolvedValueOnce(manualResult)
+      .mockResolvedValueOnce(automaticResult);
+    vi.spyOn(diaryWriter, "writeTodayManagedBlock").mockResolvedValue(undefined);
+
+    const manualHarness = createPluginHarness({
+      initialized: true,
+      files: { previous: { mtime: 1 } },
+      scheduler: {},
+      _scanGeneration: 6,
+    });
+    await (manualHarness.plugin as unknown as { runScan: Function }).runScan("manual");
+
+    expect(manualHarness.getOnDisk()._scanGeneration).toBe(6);
+    expect(manualHarness.getOnDisk().files).toMatchObject(manualResult.state.files);
+
+    const restartedHarness = createPluginHarness(manualHarness.getOnDisk());
+    await (restartedHarness.plugin as unknown as { onload: () => Promise<void> }).onload();
+    (restartedHarness.plugin as unknown as { onunload: () => void }).onunload();
+
+    expect(scanVault).toHaveBeenCalledTimes(2);
+    expect(restartedHarness.getOnDisk()._scanGeneration).toBe(7);
+    expect(restartedHarness.getOnDisk().files).toMatchObject(automaticResult.state.files);
+    expect(restartedHarness.getOnDisk().scheduler).toMatchObject({ lastAutomaticRunDate: "2026-08-31" });
   });
 
   it("prevents stale generation state from being finalized before newer generation commits", async () => {

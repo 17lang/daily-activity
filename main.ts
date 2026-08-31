@@ -41,6 +41,7 @@ export default class DailyActivityPlugin extends Plugin {
     });
 
     this.scheduler = new ScheduledScanService({
+      initialGeneration: this.scanStateGeneration,
       runScan: (reason, context) => this.runScan(reason, context),
       getState: () => this.schedulerState,
       saveState: async (state, context) => {
@@ -141,6 +142,7 @@ export default class DailyActivityPlugin extends Plugin {
         files: nextScanState.files ?? {},
         settings: this.settings,
         scheduler: nextSchedulerState,
+        _scanGeneration: this.scanStateGeneration,
       } satisfies PluginData);
       return;
     }

@@ -93,6 +93,7 @@ export interface ScanRunContext {
 export interface ScheduledScanServiceOptions {
   times?: readonly number[];
   minGapMinutes?: number;
+  initialGeneration?: number;
   now?: () => Date;
   runScan: (reason: ScanReason, context?: ScanRunContext) => Promise<void>;
   getState: () => SchedulerState;
@@ -122,6 +123,10 @@ export class ScheduledScanService {
     this.times = normalizeScanTimes(options.times ?? DEFAULT_SCAN_TIMES, options.minGapMinutes ?? 60);
     this.now = options.now ?? (() => new Date());
     this.staleRunRecoveryTimeoutMs = options.staleRunRecoveryTimeoutMs ?? 500;
+    const initialGeneration = options.initialGeneration;
+    this.generation = typeof initialGeneration === "number" && Number.isInteger(initialGeneration) && initialGeneration > 0
+      ? initialGeneration
+      : 0;
   }
 
   async start(): Promise<void> {
