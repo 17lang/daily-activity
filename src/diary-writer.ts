@@ -48,9 +48,10 @@ function pathFromLink(linkTarget: string, defaultMarkdownExtension: boolean): st
 function mergeTimedFiles(existing: TimedFile[] | undefined, incoming: TimedFile[] | undefined): TimedFile[] {
   const byPath = new Map<string, TimedFile>();
   for (const item of [...(existing ?? []), ...(incoming ?? [])]) {
-    const current = byPath.get(item.path);
-    if (!current || item.time.localeCompare(current.time) > 0) {
-      byPath.set(item.path, { path: item.path, mtime: item.mtime, time: item.time });
+    const key = linkFor(item.path);
+    const current = byPath.get(key);
+    if (!current || item.time.localeCompare(current.time) > 0 || (item.time === current.time && item.mtime > current.mtime)) {
+      byPath.set(key, { path: item.path, mtime: item.mtime, time: item.time });
     }
   }
   return [...byPath.values()];

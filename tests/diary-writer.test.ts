@@ -10,8 +10,8 @@ type WriterApi = {
   DIARY_MARK_BEGIN: string;
   DIARY_MARK_END: string;
   renderManagedBlock(input: {
-    notes: Array<{ path: string; time: string }>;
-    boards: Array<{ path: string; time: string }>;
+    notes: Array<{ path: string; mtime?: number; time: string }>;
+    boards: Array<{ path: string; mtime?: number; time: string }>;
     taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
   }): string;
   replaceManagedBlock(existing: string, block: string): string;
@@ -20,25 +20,25 @@ type WriterApi = {
     date: Date,
     diaryDirectory: string,
     input: {
-      notes: Array<{ path: string; time: string }>;
-      boards: Array<{ path: string; time: string }>;
+      notes: Array<{ path: string; mtime?: number; time: string }>;
+      boards: Array<{ path: string; mtime?: number; time: string }>;
       taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
     },
   ): Promise<void>;
   mergeDiaryBlockInputs(
     existing: {
-      notes: Array<{ path: string; time: string }>;
-      boards: Array<{ path: string; time: string }>;
+      notes: Array<{ path: string; mtime?: number; time: string }>;
+      boards: Array<{ path: string; mtime?: number; time: string }>;
       taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
     } | undefined,
     incoming: {
-      notes: Array<{ path: string; time: string }>;
-      boards: Array<{ path: string; time: string }>;
+      notes: Array<{ path: string; mtime?: number; time: string }>;
+      boards: Array<{ path: string; mtime?: number; time: string }>;
       taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
     },
   ): {
-    notes: Array<{ path: string; time: string }>;
-    boards: Array<{ path: string; time: string }>;
+    notes: Array<{ path: string; mtime?: number; time: string }>;
+    boards: Array<{ path: string; mtime?: number; time: string }>;
     taskTransitions: Array<{ path: string; key: string; from: string; to: string }>;
   };
 };
@@ -249,5 +249,48 @@ describe("daily managed block", () => {
 
     expect(files.get("X0.Diary/2026-08-31.md")).toContain(writer.DIARY_MARK_BEGIN);
     expect(files.get("X0.Diary/2026-08-31.md")).toContain("[[2026-08-31-托尔斯泰]]");
+  });
+});
+
+describe("managed block board dedupe regressions", () => {
+  it("does not duplicate an existing .excalidraw.md board when the rendered link omits .md", async () => {
+    const root = await createTempRoot("excalidraw-md-dedupe");
+    await mkdir(join(root, "X0.Diary"), { recursive: true });
+    const existingBlock = writer.renderManagedBlock({
+      notes: [],
+      boards: [{ path: "Boards/清晨脑图.excalidraw.md", mtime: 100, time: "06:25" }],
+      taskTransitions: [],
+    });
+    const { vault, files } = createMemoryVault(root, {
+      "X0.Diary/2026-09-01.md": `# 2026-09-01\n\n用户手写开头\n\n${existingBlock}\n\n用户手写结尾\n`,
+    });
+
+    await writer.writeTodayManagedBlock(vault, new Date("2026-09-01T06:30:00"), "X0.Diary", {
+      notes: [],
+      boards: [{ path: "Boards/清晨脑图.excalidraw.md", mtime: 100, time: "06:25" }],
+      taskTransitions: [],
+    });
+
+    const content = files.get("X0.Diary/2026-09-01.md") ?? "";
+    expect(content).toContain("用户手写开头");
+    expect(content).toContain("用户手写结尾");
+    expect(content.match(/- 06:25 \[\[Boards\/清晨脑图\.excalidraw]]/g)).toHaveLength(1);
+  });
+
+  it("renders canvas, excalidraw, and excalidraw markdown boards in the board category", () => {
+    const block = writer.renderManagedBlock({
+      notes: [],
+      boards: [
+        { path: "Boards/plan.canvas", mtime: 1, time: "06:20" },
+        { path: "Boards/sketch.excalidraw", mtime: 2, time: "06:21" },
+        { path: "Boards/mindmap.excalidraw.md", mtime: 3, time: "06:22" },
+      ],
+      taskTransitions: [],
+    });
+
+    expect(block).toContain("### 白板、画布与脑图");
+    expect(block).toContain("[[Boards/plan.canvas]]");
+    expect(block).toContain("[[Boards/sketch.excalidraw]]");
+    expect(block).toContain("[[Boards/mindmap.excalidraw]]");
   });
 });
