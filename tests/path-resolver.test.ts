@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import esbuild from "esbuild";
-import { rm, mkdir, mkdtemp, symlink } from "node:fs/promises";
+import { rm, mkdir, mkdtemp, realpath, symlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,17 @@ async function createTempRoot(prefix: string): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), `daily-activity-${prefix}-`));
   tempRoots.push(root);
   return root;
+}
+
+async function createTmpVaultRoot(prefix: string): Promise<{ virtualVaultRoot: string; realVaultRoot: string }> {
+  const root = await mkdtemp(join("/tmp", `daily-activity-${prefix}-`));
+  tempRoots.push(root);
+  const virtualVaultRoot = join(root, "vault");
+  await mkdir(virtualVaultRoot, { recursive: true });
+  return {
+    virtualVaultRoot,
+    realVaultRoot: await realpath(virtualVaultRoot),
+  };
 }
 
 function installRuntimeRequire(): void {
@@ -77,6 +88,33 @@ describe("diary directory resolver", () => {
       adapter: {
         getBasePath: () => vaultRoot,
         getFilePath: (path: string) => join(vaultRoot, path),
+      },
+    } as unknown as Vault;
+
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
+  });
+
+  it("allows a pending default diary directory when /tmp and /private/tmp aliases differ", async () => {
+    installRuntimeRequire();
+    const { virtualVaultRoot, realVaultRoot } = await createTmpVaultRoot("tmp-pending");
+    const vault = {
+      adapter: {
+        getBasePath: () => realVaultRoot,
+        getFilePath: (path: string) => join(virtualVaultRoot, path),
+      },
+    } as unknown as Vault;
+
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
+  });
+
+  it("allows an existing default diary directory when /tmp and /private/tmp aliases differ", async () => {
+    installRuntimeRequire();
+    const { virtualVaultRoot, realVaultRoot } = await createTmpVaultRoot("tmp-existing");
+    await mkdir(join(virtualVaultRoot, "X0.Diary"), { recursive: true });
+    const vault = {
+      adapter: {
+        getBasePath: () => realVaultRoot,
+        getFilePath: (path: string) => join(virtualVaultRoot, path),
       },
     } as unknown as Vault;
 

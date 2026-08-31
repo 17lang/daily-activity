@@ -14,6 +14,7 @@ type FsPromises = {
 };
 type NodePath = {
   join: (...paths: string[]) => string;
+  parse: (path: string) => { root: string };
   relative: (from: string, to: string) => string;
   resolve: (...paths: string[]) => string;
   sep: string;
@@ -77,6 +78,7 @@ function loadNodeModules(): [FsPromises, NodePath] {
   const pathModule = nodePath as Partial<NodePath>;
   if (
     typeof pathModule.join !== "function" ||
+    typeof pathModule.parse !== "function" ||
     typeof pathModule.relative !== "function" ||
     typeof pathModule.resolve !== "function" ||
     typeof pathModule.sep !== "string"
@@ -104,30 +106,28 @@ function isWithinVaultRoot(basePath: string, targetPath: string, nodePath: NodeP
     return true;
   }
 
-  return !relative.startsWith("..");
+  return relative !== ".." && !relative.startsWith(`..${nodePath.sep}`);
 }
 
-async function resolveRealPathUnderBase(
-  basePath: string,
-  baseRealPath: string,
+async function resolveRealPathForExistingPrefix(
   targetPath: string,
   fs: FsPromises,
   nodePath: NodePath,
 ): Promise<string> {
-  const normalizedBase = nodePath.resolve(basePath);
   const normalizedTarget = nodePath.resolve(targetPath);
-  const relative = nodePath.relative(normalizedBase, normalizedTarget);
-  if (!relative || relative === "." || relative.startsWith(`..${nodePath.sep}`) || relative === "..") {
-    return normalizedTarget;
-  }
-
-  const segments = relative.split(nodePath.sep).filter(Boolean);
+  const parsedTarget = nodePath.parse(normalizedTarget);
+  const segments = normalizedTarget.slice(parsedTarget.root.length).split(nodePath.sep).filter(Boolean);
   if (segments.length === 0) {
-    return baseRealPath;
+    return fs.realpath(normalizedTarget);
   }
 
-  let virtualCursor = normalizedBase;
-  let physicalCursor = baseRealPath;
+  let virtualCursor = parsedTarget.root;
+  let physicalCursor: string;
+  try {
+    physicalCursor = await fs.realpath(parsedTarget.root);
+  } catch {
+    physicalCursor = parsedTarget.root;
+  }
 
   for (let index = 0; index < segments.length; index += 1) {
     const segment = segments[index];
@@ -171,7 +171,7 @@ export async function ensureDiaryDirectorySafe(vault: Vault, diaryDirectory: str
 
   let targetRealPath: string;
   try {
-    targetRealPath = await resolveRealPathUnderBase(basePath, baseRealPath, targetPath, fs, nodePath);
+    targetRealPath = await resolveRealPathForExistingPrefix(targetPath, fs, nodePath);
   } catch (error) {
     throw new Error(`Cannot resolve Diary directory real path for safety check: ${(error as Error).message}`);
   }
