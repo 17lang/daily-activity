@@ -1,0 +1,31 @@
+{
+  "name": "daily-activity",
+  "version": "0.1.0",
+  "description": "Scheduled daily activity recorder for Obsidian.",
+  "scripts": {
+    "test": "vitest run",
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "test:watch": "vitest"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/17lang/daily-activity.git"
+  },
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/17lang/daily-activity/issues"
+  },
+  "homepage": "https://github.com/17lang/daily-activity#readme",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "@types/node": "^26.4.0",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.13.1",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.7"
+  }
+}

@@ -1,22 +1,37 @@
 # Daily Activity
 
-Daily Activity is an Obsidian community-plugin project for recording useful daily activity without real-time file-system watching.
+Daily Activity is an Obsidian community-plugin project that records useful daily activity without real-time full-Vault watching.
 
-## Status
+## Round 1 behavior
 
-Pre-alpha. This repository is the public source of truth for the future `17lang/daily-activity` plugin. It is not installable yet and does not contain a release build.
+- The plugin runs only while Obsidian is open, with fixed local-time scans at `12:30` and `23:59`.
+- It can perform at most one same-day catch-up scan after startup or resume; it never replays all missed scan points.
+- Editing, moving, and renaming files never trigger an automatic full scan outside the planned points.
+- A single-flight guard prevents overlapping scans.
+- The first run creates a per-Vault baseline without recording old files as today's activity.
+- New output has exactly three categories: `笔记`, `白板、画布与脑图`, and `任务状态相关变动`.
+- Supported board/canvas formats are `.canvas`, `.excalidraw`, and `.excalidraw.md`. Other mind-map formats are not supported in V1.
+- Task activity records only native Markdown checkbox marker changes between `[ ]`, `[/]`, `[x]`, and `[-]`. Task creation, deletion, text edits, and third-party task metadata are excluded.
+- “只打开未触碰” is intentionally removed. A scheduled scan cannot observe opening an unchanged note reliably.
 
-## Current product direction
+## Settings and data
 
-- Replace real-time watcher activity with scheduled scans. The initial schedule is `12:30` and `23:59` local time.
-- Keep a minimum interval of 60 minutes between effective scheduled scans.
-- Record activity in three categories: notes, whiteboards/canvases/mind maps, and task-status changes.
-- Prove or remove the "opened but untouched" state based on whether scheduled scanning can observe it reliably.
+The Settings Tab has one V1 setting: **Diary directory**. It defaults to `X0.Diary`, accepts only normalized Vault-relative paths, and is persisted through Obsidian plugin data so it survives restarts. V1 has no custom scan-time settings UI.
 
-## Delivery gates
+Daily Activity stores its own per-Vault scan state through Obsidian's plugin data API. It does not read or migrate `~/.tagfeed-diary-state.json`, does not use Python, LaunchAgents, external processes, or absolute Vault paths, and makes no network requests.
 
-The first installable version will not be published until implementation self-check, independent code review, QA in a real Obsidian vault, and Community Plugin release checks are complete.
+Only the current day's managed `daily-activity` block is updated. Text outside that block and historical diary entries are left unchanged.
 
 ## Development
 
-The project is being migrated from a local runtime implementation into a distributable Obsidian plugin. Architecture, supported platforms, licensing, and release artifacts are under active review.
+```bash
+npm install
+npm test
+npm run build
+```
+
+`npm run build` produces `main.js`. The build output, `manifest.json`, and the repository-root MIT license are required release assets, but release packaging and publication remain gated on independent review and QA.
+
+## Delivery gates
+
+The first installable version will not be published until implementation self-check, independent code review, QA in a real Obsidian Vault, and Community Plugin release checks are complete.

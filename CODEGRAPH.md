@@ -1,0 +1,17 @@
+# CODEGRAPH
+
+- `main.ts`: Obsidian lifecycle, persistent settings, command, startup/resume scheduling.
+- `src/scheduler.ts`: fixed default schedule, future-safe gap validation, catch-up and single-flight execution.
+- `src/scanner.ts`: Vault-only file comparison, first-run baseline and task-status routing.
+- `src/classifier.ts`: supported note and canvas format classification plus exclusions.
+- `src/task-tracker.ts`: native Markdown checkbox marker snapshots and transitions.
+- `src/diary-writer.ts`: current-day managed-block rendering and Vault API writes.
+- `src/path-resolver.ts` / `src/settings.ts`: normalized Vault-relative diary directory setting.
+- `tests/`: unit coverage for scheduler, classification, task tracking, scanning, managed blocks and settings normalization.
+
+Validation commands:
+
+```bash
+npm test
+npm run build
+```

@@ -1,0 +1,10 @@
+{
+  "id": "daily-activity",
+  "name": "Daily Activity",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Scheduled daily activity records for your Obsidian Vault.",
+  "author": "17lang",
+  "authorUrl": "https://github.com/17lang",
+  "isDesktopOnly": false
+}
