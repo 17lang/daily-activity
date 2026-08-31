@@ -18,9 +18,9 @@ Daily Activity is an Obsidian community-plugin project that records useful daily
 
 The Settings Tab has one V1 setting: **Diary directory**. It defaults to `X0.Diary`, accepts only normalized Vault-relative paths, and is persisted through Obsidian plugin data so it survives restarts. V1 has no custom scan-time settings UI.
 
-On desktop, diary directory input is additionally checked by resolving the vault root and the resolved diary path through Node realpath APIs, then enforcing a real-path boundary. If a path resolves outside Vault root (including symlink chains that escape), the configuration is rejected. If real-path resolution fails, the validation fails closed and the operation is blocked with a clear error.
+On desktop, diary directory input is additionally checked by resolving the vault root and the resolved diary path through Obsidian's desktop adapter plus CommonJS `fs`/`path` capabilities, then enforcing a real-path boundary. If a path resolves outside Vault root (including symlink chains that escape), the configuration is rejected. If these desktop capabilities or real-path resolution are unavailable, the validation fails closed and the operation is blocked with a clear error. The production bundle does not dynamically import `node:fs/promises`.
 
-On mobile or non-desktop adapters, Node file-system APIs are not available, so the plugin cannot perform real-path enforcement there. It keeps the Vault-relative text checks only (no absolute path inputs), does not relax write boundaries, and does not claim these checks as symlink protection.
+On mobile or non-desktop adapters, CommonJS file-system APIs are not available, so the plugin cannot perform real-path symlink enforcement there. It keeps the Vault-relative text checks only (no absolute path inputs), writes through Obsidian's Vault API, and does not claim these checks as symlink protection.
 
 Daily Activity stores its own per-Vault scan state through Obsidian's plugin data API. It does not read or migrate `~/.tagfeed-diary-state.json`, does not use Python, LaunchAgents, external processes, or absolute Vault paths, and makes no network requests.
 

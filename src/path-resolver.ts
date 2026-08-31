@@ -7,8 +7,17 @@ type DesktopFileAdapter = {
   getFilePath: (normalizedPath: string) => string;
 };
 
-type FsModules = typeof import("node:fs/promises");
-type NodePath = typeof import("node:path");
+type NodeRequire = (id: string) => unknown;
+type FsPromises = {
+  lstat: (path: string) => Promise<{ isSymbolicLink: () => boolean }>;
+  realpath: (path: string) => Promise<string>;
+};
+type NodePath = {
+  join: (...paths: string[]) => string;
+  relative: (from: string, to: string) => string;
+  resolve: (...paths: string[]) => string;
+  sep: string;
+};
 
 export function normalizeDiaryDirectory(input: string | undefined): string {
   const raw = input?.trim();
@@ -35,9 +44,47 @@ function getDesktopAdapter(vault: Vault): DesktopFileAdapter | undefined {
   return undefined;
 }
 
-async function loadNodeModules(): Promise<[FsModules, NodePath]> {
-  const [fs, nodePath] = await Promise.all([import("node:fs/promises"), import("node:path")]);
-  return [fs, nodePath];
+function getRuntimeRequire(): NodeRequire | undefined {
+  const globalRequire = (globalThis as { require?: NodeRequire }).require;
+  if (typeof globalRequire === "function") {
+    return globalRequire;
+  }
+  if (typeof require === "function") {
+    return require;
+  }
+  return undefined;
+}
+
+function loadNodeModules(): [FsPromises, NodePath] {
+  const runtimeRequire = getRuntimeRequire();
+  if (!runtimeRequire) {
+    throw new Error("Desktop file-system safety check is unavailable in this Obsidian runtime.");
+  }
+
+  let fsModule: unknown;
+  let nodePath: unknown;
+  try {
+    fsModule = runtimeRequire("fs");
+    nodePath = runtimeRequire("path");
+  } catch (error) {
+    throw new Error(`Desktop file-system safety check is unavailable: ${(error as Error).message}`);
+  }
+
+  const fs = (fsModule as { promises?: Partial<FsPromises> }).promises;
+  if (typeof fs?.lstat !== "function" || typeof fs.realpath !== "function") {
+    throw new Error("Desktop file-system safety check is unavailable: fs.promises is missing.");
+  }
+  const pathModule = nodePath as Partial<NodePath>;
+  if (
+    typeof pathModule.join !== "function" ||
+    typeof pathModule.relative !== "function" ||
+    typeof pathModule.resolve !== "function" ||
+    typeof pathModule.sep !== "string"
+  ) {
+    throw new Error("Desktop file-system safety check is unavailable: path module is missing.");
+  }
+
+  return [fs as FsPromises, pathModule as NodePath];
 }
 
 function isWithinVaultRoot(basePath: string, targetPath: string, nodePath: NodePath): boolean {
@@ -64,7 +111,7 @@ async function resolveRealPathUnderBase(
   basePath: string,
   baseRealPath: string,
   targetPath: string,
-  fs: FsModules,
+  fs: FsPromises,
   nodePath: NodePath,
 ): Promise<string> {
   const normalizedBase = nodePath.resolve(basePath);
@@ -113,7 +160,7 @@ export async function ensureDiaryDirectorySafe(vault: Vault, diaryDirectory: str
   const safeDirectory = normalizeDiaryDirectory(diaryDirectory);
   const basePath = adapter.getBasePath();
   const targetPath = adapter.getFilePath(safeDirectory);
-  const [fs, nodePath] = await loadNodeModules();
+  const [fs, nodePath] = loadNodeModules();
 
   let baseRealPath: string;
   try {

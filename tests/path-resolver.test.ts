@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import esbuild from "esbuild";
 import { rm, mkdir, mkdtemp, symlink } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as resolverModule from "../src/path-resolver";
@@ -26,7 +28,12 @@ async function createTempRoot(prefix: string): Promise<string> {
   return root;
 }
 
+function installRuntimeRequire(): void {
+  vi.stubGlobal("require", createRequire(import.meta.url));
+}
+
 afterEach(async () => {
+  vi.unstubAllGlobals();
   for (const root of tempRoots.splice(0, tempRoots.length)) {
     await rm(root, { recursive: true, force: true });
   }
@@ -59,6 +66,7 @@ describe("diary directory resolver", () => {
   });
 
   it("allows a desktop adapter target that resolves inside the Vault real path", async () => {
+    installRuntimeRequire();
     const root = await createTempRoot("inside");
     const vaultRoot = join(root, "vault");
     const diaryPath = join(vaultRoot, "X0.Diary");
@@ -76,6 +84,7 @@ describe("diary directory resolver", () => {
   });
 
   it("rejects a desktop adapter target that resolves outside the Vault root", async () => {
+    installRuntimeRequire();
     const root = await createTempRoot("outside");
     const vaultRoot = join(root, "vault");
     const outsideRoot = join(root, "outside");
@@ -95,6 +104,7 @@ describe("diary directory resolver", () => {
   });
 
   it("rejects a desktop adapter where a Vault-relative path resolves via symlink to outside", async () => {
+    installRuntimeRequire();
     const root = await createTempRoot("symlink");
     const vaultRoot = join(root, "vault");
     const outsideRoot = join(root, "outside");
@@ -115,7 +125,29 @@ describe("diary directory resolver", () => {
     );
   });
 
+  it("rejects a desktop adapter where a nested Vault-relative path escapes through symlink", async () => {
+    installRuntimeRequire();
+    const root = await createTempRoot("nested-symlink");
+    const vaultRoot = join(root, "vault");
+    const outsideRoot = join(root, "outside");
+    await mkdir(join(vaultRoot, "Links"), { recursive: true });
+    await mkdir(outsideRoot, { recursive: true });
+    await symlink(outsideRoot, join(vaultRoot, "Links", "Escape"), "dir");
+
+    const vault = {
+      adapter: {
+        getBasePath: () => vaultRoot,
+        getFilePath: (path: string) => join(vaultRoot, path),
+      },
+    } as unknown as Vault;
+
+    await expect(ensureDiaryDirectorySafe(vault, "Links/Escape/X0.Diary")).rejects.toThrow(
+      "Diary directory must resolve inside the Vault root.",
+    );
+  });
+
   it("fails closed when Vault real root cannot be resolved", async () => {
+    installRuntimeRequire();
     const root = await createTempRoot("no-realpath");
     const vaultRoot = join(root, "missing");
     const vault = {
@@ -130,11 +162,43 @@ describe("diary directory resolver", () => {
     );
   });
 
+  it("fails closed for desktop adapters when runtime file-system APIs are unavailable", async () => {
+    vi.stubGlobal("require", () => {
+      throw new Error("require unavailable");
+    });
+    const vault = {
+      adapter: {
+        getBasePath: () => "/vault",
+        getFilePath: (path: string) => `/vault/${path}`,
+      },
+    } as unknown as Vault;
+
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).rejects.toThrow(
+      "Desktop file-system safety check is unavailable",
+    );
+  });
+
   it("does not perform desktop realpath hardening for non-desktop adapters", async () => {
     const vault = {
       adapter: {},
     } as unknown as Vault;
 
     await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
+  });
+
+  it("does not include unsupported node: module specifiers in the production bundle", async () => {
+    const result = await esbuild.build({
+      entryPoints: ["main.ts"],
+      bundle: true,
+      external: ["obsidian"],
+      platform: "node",
+      format: "cjs",
+      target: "es2018",
+      write: false,
+    });
+    const bundle = result.outputFiles[0].text;
+
+    expect(bundle).not.toContain("node:fs/promises");
+    expect(bundle).not.toContain("node:path");
   });
 });
