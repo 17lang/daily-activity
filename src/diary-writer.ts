@@ -48,6 +48,12 @@ export function renderManagedBlock(input: DiaryBlockInput): string {
   return lines.join("\n");
 }
 
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException("Scan was cancelled.", "AbortError");
+  }
+}
+
 export function replaceManagedBlock(existing: string, block: string): string {
   let replaced = false;
   const replacedContent = existing.replace(MANAGED_BLOCK, () => {
@@ -87,20 +93,27 @@ export async function writeTodayManagedBlock(
   date: Date,
   diaryDirectory: string,
   input: DiaryBlockInput,
+  signal?: AbortSignal,
 ): Promise<void> {
   const safeDirectory = normalizeDiaryDirectory(diaryDirectory);
+  throwIfCancelled(signal);
   await ensureDiaryDirectorySafe(vault, safeDirectory);
+  throwIfCancelled(signal);
   const path = diaryPathFor(date, safeDirectory);
   const block = renderManagedBlock(input);
   const existing = vault.getAbstractFileByPath(path);
   if (existing instanceof TFile) {
+    throwIfCancelled(signal);
     await vault.process(existing, (content) => replaceManagedBlock(content, block));
     return;
   }
   if (existing) {
     throw new Error(`Diary path is not a file: ${path}`);
   }
+  throwIfCancelled(signal);
   await ensureFolder(vault, safeDirectory);
+  throwIfCancelled(signal);
   const heading = path.slice(path.lastIndexOf("/") + 1, -3);
+  throwIfCancelled(signal);
   await vault.create(path, `# ${heading}\n\n${block}\n`);
 }

@@ -94,6 +94,7 @@ export interface ScheduledScanServiceOptions {
   getState: () => SchedulerState;
   saveState: (state: SchedulerState) => Promise<void>;
   onError?: (error: unknown, reason: ScanReason, scheduledAt: Date) => void;
+  staleRunRecoveryTimeoutMs?: number;
 }
 
 export class ScheduledScanService {
@@ -101,19 +102,23 @@ export class ScheduledScanService {
   private readonly now: () => Date;
   private readonly flights = new Map<number, SingleFlight>();
   private readonly scanControllers = new Map<number, AbortController>();
+  private readonly staleRunRecoveryTimeoutMs: number;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private generation = 0;
+  private activeScanGeneration: number | undefined;
+  private activeScanPromise: Promise<void> | undefined;
 
   constructor(private readonly options: ScheduledScanServiceOptions) {
     this.times = normalizeScanTimes(options.times ?? DEFAULT_SCAN_TIMES, options.minGapMinutes ?? 60);
     this.now = options.now ?? (() => new Date());
+    this.staleRunRecoveryTimeoutMs = options.staleRunRecoveryTimeoutMs ?? 500;
   }
 
   async start(): Promise<void> {
     const generation = ++this.generation;
-    this.getScanContext(generation);
+    this.retainOnlyActiveGenerations(generation);
     try {
-      await this.catchUpIfNeeded();
+      await this.catchUpIfNeeded(generation);
     } catch (error) {
       this.handleScanError(error, "catch-up", this.now());
     }
@@ -122,9 +127,9 @@ export class ScheduledScanService {
 
   async handleResume(): Promise<void> {
     const generation = ++this.generation;
-    this.getScanContext(generation);
+    this.retainOnlyActiveGenerations(generation);
     try {
-      await this.catchUpIfNeeded();
+      await this.catchUpIfNeeded(generation);
     } catch (error) {
       this.handleScanError(error, "catch-up", this.now());
     }
@@ -132,19 +137,42 @@ export class ScheduledScanService {
   }
 
   stop(): void {
-    const generation = this.generation;
+    this.retainOnlyActiveGenerations(this.generation + 1);
     this.generation += 1;
-    const controller = this.scanControllers.get(generation);
-    if (controller) {
-      controller.abort();
-      this.scanControllers.delete(generation);
+    const activeGeneration = this.activeScanGeneration;
+    if (activeGeneration !== undefined) {
+      const activeController = this.scanControllers.get(activeGeneration);
+      if (activeController) {
+        activeController.abort();
+      }
+      this.scanControllers.delete(activeGeneration);
+      this.flights.delete(activeGeneration);
+      this.activeScanGeneration = undefined;
+      this.activeScanPromise = undefined;
     }
-    this.flights.delete(generation);
     this.clearTimer();
   }
 
   private isActive(generation: number): boolean {
     return this.generation === generation;
+  }
+
+  private retainOnlyActiveGenerations(activeGeneration: number): void {
+    for (const key of [...this.flights.keys()]) {
+      if (key < activeGeneration) {
+        this.flights.delete(key);
+      }
+    }
+
+    for (const key of [...this.scanControllers.keys()]) {
+      if (key < activeGeneration) {
+        const controller = this.scanControllers.get(key);
+        if (controller) {
+          controller.abort();
+        }
+        this.scanControllers.delete(key);
+      }
+    }
   }
 
   private clearTimer(): void {
@@ -154,8 +182,7 @@ export class ScheduledScanService {
     }
   }
 
-  private async catchUpIfNeeded(): Promise<void> {
-    const generation = this.generation;
+  private async catchUpIfNeeded(generation: number): Promise<void> {
     if (!this.isActive(generation)) {
       return;
     }
@@ -214,6 +241,45 @@ export class ScheduledScanService {
     return error instanceof DOMException && error.name === "AbortError";
   }
 
+  private async waitForActiveScanToFinishIfNeeded(nextGeneration: number): Promise<void> {
+    if (this.activeScanGeneration === undefined || this.activeScanGeneration === nextGeneration) {
+      return;
+    }
+
+    const activeGeneration = this.activeScanGeneration;
+    const activeScan = this.activeScanPromise;
+    if (!activeScan) {
+      this.activeScanGeneration = undefined;
+      return;
+    }
+
+    const finished = await Promise.race([
+      activeScan.then(() => true, () => true),
+      new Promise<boolean>((resolve) => {
+        setTimeout(() => resolve(false), this.staleRunRecoveryTimeoutMs);
+      }),
+    ]);
+
+    if (!finished && this.activeScanGeneration === activeGeneration) {
+      const controller = this.scanControllers.get(activeGeneration);
+      if (controller) {
+        controller.abort();
+        this.scanControllers.delete(activeGeneration);
+      }
+      this.flights.delete(activeGeneration);
+      this.activeScanGeneration = undefined;
+      this.activeScanPromise = undefined;
+    }
+  }
+
+  private onScanRunFinished(generation: number, scanPromise: Promise<void>): void {
+    this.flights.delete(generation);
+    if (this.activeScanGeneration === generation && this.activeScanPromise === scanPromise) {
+      this.activeScanGeneration = undefined;
+      this.activeScanPromise = undefined;
+    }
+  }
+
   private trigger(
     reason: ScanReason,
     scheduledAt: Date,
@@ -223,53 +289,62 @@ export class ScheduledScanService {
       return Promise.resolve();
     }
 
-    const controller = this.getScanContext(generation);
-
-    return this.getFlight(generation).run(async () => {
+    return (async () => {
+      await this.waitForActiveScanToFinishIfNeeded(generation);
       if (!this.isActive(generation)) {
         return;
       }
-      try {
-        const state = { ...this.options.getState() };
-        const current = this.now();
-        this.throwIfAborted(controller.signal, generation);
+      const controller = this.getScanContext(generation);
+      const flight = this.getFlight(generation);
+      const scanPromise = flight.run(async () => {
         if (!this.isActive(generation)) {
           return;
         }
-        if (reason === "catch-up" && !shouldCatchUp(current, this.times, state)) {
-          return;
-        }
-        const slotKey = `${dayKey(scheduledAt)}T${String(scheduledAt.getHours()).padStart(2, "0")}:${String(scheduledAt.getMinutes()).padStart(2, "0")}`;
-        if (reason === "scheduled" && state.lastScheduledSlot === slotKey) {
-          return;
-        }
+        try {
+          const state = { ...this.options.getState() };
+          const current = this.now();
+          this.throwIfAborted(controller.signal, generation);
+          if (!this.isActive(generation)) {
+            return;
+          }
+          if (reason === "catch-up" && !shouldCatchUp(current, this.times, state)) {
+            return;
+          }
+          const slotKey = `${dayKey(scheduledAt)}T${String(scheduledAt.getHours()).padStart(2, "0")}:${String(scheduledAt.getMinutes()).padStart(2, "0")}`;
+          if (reason === "scheduled" && state.lastScheduledSlot === slotKey) {
+            return;
+          }
 
-        state.lastAutomaticRunDate = dayKey(current);
-        if (reason === "scheduled") {
-          state.lastScheduledSlot = slotKey;
+          state.lastAutomaticRunDate = dayKey(current);
+          if (reason === "scheduled") {
+            state.lastScheduledSlot = slotKey;
+          }
+          this.throwIfAborted(controller.signal, generation);
+          if (!this.isActive(generation)) {
+            return;
+          }
+          await this.options.runScan(reason, {
+            generation,
+            signal: controller.signal,
+            scheduledAt,
+          });
+          this.throwIfAborted(controller.signal, generation);
+          if (!this.isActive(generation)) {
+            return;
+          }
+          await this.options.saveState(state);
+        } catch (error) {
+          if (this.isActive(generation) && !this.isAbortError(error)) {
+            this.handleScanError(error, reason, scheduledAt);
+          }
         }
-        this.throwIfAborted(controller.signal, generation);
-        if (!this.isActive(generation)) {
-          return;
-        }
-        await this.options.runScan(reason, {
-          generation,
-          signal: controller.signal,
-          scheduledAt,
-        });
-        this.throwIfAborted(controller.signal, generation);
-        if (!this.isActive(generation)) {
-          return;
-        }
-        await this.options.saveState(state);
-      } catch (error) {
-        if (this.isActive(generation) && !this.isAbortError(error)) {
-          this.handleScanError(error, reason, scheduledAt);
-        }
-      } finally {
-        this.flights.delete(generation);
-      }
-    });
+      });
+
+      this.activeScanGeneration = generation;
+      this.activeScanPromise = scanPromise;
+      scanPromise.finally(() => this.onScanRunFinished(generation, scanPromise));
+      return scanPromise;
+    })();
   }
 
   private handleScanError(error: unknown, reason: ScanReason, scheduledAt: Date): void {

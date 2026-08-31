@@ -2,7 +2,7 @@ import { Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
 import { writeTodayManagedBlock } from "./src/diary-writer";
 import { ensureDiaryDirectorySafe, normalizeDiaryDirectory } from "./src/path-resolver";
 import { scanVault, type ScanState } from "./src/scanner";
-import { ScheduledScanService, type ScanReason, type SchedulerState } from "./src/scheduler";
+import { ScheduledScanService, type ScanReason, type ScanRunContext, type SchedulerState } from "./src/scheduler";
 import { normalizeSettings, type DailyActivitySettings } from "./src/settings";
 
 interface PluginData extends ScanState {
@@ -33,7 +33,7 @@ export default class DailyActivityPlugin extends Plugin {
     });
 
     this.scheduler = new ScheduledScanService({
-      runScan: (reason) => this.runScan(reason),
+      runScan: (reason, context) => this.runScan(reason, context),
       getState: () => this.schedulerState,
       saveState: async (state) => {
         this.schedulerState = { ...state };
@@ -69,24 +69,33 @@ export default class DailyActivityPlugin extends Plugin {
     await this.persist();
   }
 
-  private async runScan(reason: ScanReason | "manual"): Promise<void> {
+  private async runScan(reason: ScanReason | "manual", context?: Pick<ScanRunContext, "signal">): Promise<void> {
     try {
       const now = new Date();
+      this.throwIfCancelled(context);
       const result = await scanVault(this.app.vault, this.scanState, now, this.settings.diaryDirectory);
+      this.throwIfCancelled(context);
       this.scanState = result.state;
       if (result.baselineCreated) {
+        this.throwIfCancelled(context);
         await this.persist();
         if (reason === "manual") {
           new Notice("Daily Activity baseline created. The next scan records new changes.");
         }
         return;
       }
-      await writeTodayManagedBlock(this.app.vault, now, this.settings.diaryDirectory, result);
+      this.throwIfCancelled(context);
+      await writeTodayManagedBlock(this.app.vault, now, this.settings.diaryDirectory, result, context?.signal);
+      this.throwIfCancelled(context);
       await this.persist();
+      this.throwIfCancelled(context);
       if (reason === "manual") {
         new Notice("Daily Activity scan complete.");
       }
     } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        return;
+      }
       console.error("Daily Activity scan failed", error);
       if (reason === "manual") {
         new Notice("Daily Activity scan failed. See the developer console for details.");
@@ -102,6 +111,12 @@ export default class DailyActivityPlugin extends Plugin {
       settings: this.settings,
       scheduler: this.schedulerState,
     } satisfies PluginData);
+  }
+
+  private throwIfCancelled(context?: Pick<ScanRunContext, "signal">): void {
+    if (context?.signal?.aborted) {
+      throw new DOMException("Scan was cancelled.", "AbortError");
+    }
   }
 }
 

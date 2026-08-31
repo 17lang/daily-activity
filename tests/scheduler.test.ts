@@ -328,4 +328,95 @@ describe("single-flight execution", () => {
     expect(saveState).toHaveBeenCalledTimes(1);
     expect(errors).toHaveLength(0);
   });
+
+  it("recovers from a hung old generation without blocking next generation", async () => {
+    const errors: unknown[] = [];
+    const runScanState: DeferredOperation[] = [];
+    const runScan = vi.fn().mockImplementation(() => {
+      let resolve: (() => void) | undefined;
+      let reject: ((error: Error) => void) | undefined;
+      const done = new Promise<void>((resolvePromise, rejectPromise) => {
+        resolve = resolvePromise;
+        reject = rejectPromise;
+      });
+      runScanState.push({ done: done.catch(() => undefined), resolve, reject });
+      return done;
+    });
+    const saveState = vi.fn().mockResolvedValue(undefined);
+
+    const service = new schedulerModule.ScheduledScanService({
+      staleRunRecoveryTimeoutMs: 20,
+      times: [0],
+      now: () => new Date(2026, 7, 31, 0, 0, 0, 0),
+      runScan,
+      getState: () => ({}),
+      saveState,
+      onError: (error) => errors.push(error),
+    });
+
+    service.start();
+    await waitUntil(() => runScanState.length >= 1);
+    service.stop();
+    await service.start();
+
+    await waitUntil(() => runScanState.length >= 2);
+    runScanState[1].resolve?.();
+    await runScanState[1].done;
+    await waitUntil(() => saveState.mock.calls.length >= 1);
+
+    expect(runScan).toHaveBeenCalledTimes(2);
+    expect(errors).toHaveLength(0);
+    expect(saveState).toHaveBeenCalledTimes(1);
+    expect(runScanState[0].done).toBeDefined();
+  });
+
+  it("does not surface stale old run errors and keeps recovery across stop/start/handleResume", async () => {
+    const errors: unknown[] = [];
+    const runScanState: DeferredOperation[] = [];
+    const runScan = vi.fn().mockImplementation(() => {
+      let resolve: (() => void) | undefined;
+      let reject: ((error: Error) => void) | undefined;
+      const done = new Promise<void>((resolvePromise, rejectPromise) => {
+        resolve = resolvePromise;
+        reject = rejectPromise;
+      });
+      runScanState.push({ done: done.catch(() => undefined), resolve, reject });
+      return done;
+    });
+    const saveState = vi.fn().mockResolvedValue(undefined);
+
+    const service = new schedulerModule.ScheduledScanService({
+      staleRunRecoveryTimeoutMs: 20,
+      times: [0],
+      now: () => new Date(2026, 7, 31, 0, 0, 0, 0),
+      runScan,
+      getState: () => ({}),
+      saveState,
+      onError: (error) => errors.push(error),
+    });
+
+    service.start();
+    await waitUntil(() => runScanState.length >= 1);
+    service.stop();
+
+    await service.handleResume();
+    await waitUntil(() => runScanState.length >= 2);
+    await service.stop();
+
+    await service.handleResume();
+    await waitUntil(() => runScanState.length >= 3);
+
+    runScanState[1].reject?.(new Error("stale old run rejected"));
+    runScanState[0].resolve?.();
+    runScanState[2].resolve?.();
+
+    await runScanState[2].done;
+    await runScanState[1].done;
+    await runScanState[0].done;
+
+    await waitUntil(() => saveState.mock.calls.length === 1);
+    expect(runScan).toHaveBeenCalledTimes(3);
+    expect(saveState).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveLength(0);
+  });
 });
