@@ -50,6 +50,38 @@ describe("startup and resume catch-up", () => {
       }),
     ).toBe(false);
   });
+
+  it("handles getState errors via onError and still allows later trigger runs", async () => {
+    const errors: unknown[] = [];
+    const state = { lastAutomaticRunDate: undefined, lastScheduledSlot: undefined };
+    const getState = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("state read failed");
+      })
+      .mockReturnValue(state);
+    const runScan = vi.fn().mockResolvedValue(undefined);
+    const saveState = vi.fn().mockResolvedValue(undefined);
+    const triggerService = new schedulerModule.ScheduledScanService({
+      runScan,
+      getState,
+      saveState,
+      onError: (error) => errors.push(error),
+    });
+
+    const service = triggerService as unknown as {
+      trigger: (reason: "scheduled", scheduledAt: Date) => Promise<void>;
+    };
+
+    const at = new Date("2026-08-31T12:30:00");
+    await expect(service.trigger("scheduled", at)).resolves.toBeUndefined();
+    await expect(service.trigger("scheduled", at)).resolves.toBeUndefined();
+
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as Error).message).toBe("state read failed");
+    expect(runScan).toHaveBeenCalledTimes(1);
+    expect(saveState).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("single-flight execution", () => {

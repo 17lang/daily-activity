@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { rm, mkdir, mkdtemp, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as resolverModule from "../src/path-resolver";
 import * as settingsModule from "../src/settings";
 import { ensureDiaryDirectorySafe } from "../src/path-resolver";
@@ -15,6 +18,19 @@ type SettingsApi = {
 
 const resolver = resolverModule as unknown as ResolverApi;
 const settings = settingsModule as unknown as SettingsApi;
+const tempRoots: string[] = [];
+
+async function createTempRoot(prefix: string): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), `daily-activity-${prefix}-`));
+  tempRoots.push(root);
+  return root;
+}
+
+afterEach(async () => {
+  for (const root of tempRoots.splice(0, tempRoots.length)) {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 describe("diary directory resolver", () => {
   it("uses X0.Diary when the setting is absent", () => {
@@ -42,32 +58,83 @@ describe("diary directory resolver", () => {
     });
   });
 
-  it("rejects a diary directory that resolves outside the Vault root", async () => {
+  it("allows a desktop adapter target that resolves inside the Vault real path", async () => {
+    const root = await createTempRoot("inside");
+    const vaultRoot = join(root, "vault");
+    const diaryPath = join(vaultRoot, "X0.Diary");
+    await mkdir(vaultRoot, { recursive: true });
+    await mkdir(diaryPath, { recursive: true });
+
     const vault = {
       adapter: {
-        getBasePath: () => "/Users/ar/obsidian-vault",
-        getFilePath: (path: string) => `/Users/ar/link-target/${path}`,
+        getBasePath: () => vaultRoot,
+        getFilePath: (path: string) => join(vaultRoot, path),
       },
     } as unknown as Vault;
+
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
+  });
+
+  it("rejects a desktop adapter target that resolves outside the Vault root", async () => {
+    const root = await createTempRoot("outside");
+    const vaultRoot = join(root, "vault");
+    const outsideRoot = join(root, "outside");
+    await mkdir(vaultRoot, { recursive: true });
+    await mkdir(outsideRoot, { recursive: true });
+
+    const vault = {
+      adapter: {
+        getBasePath: () => vaultRoot,
+        getFilePath: () => join(outsideRoot, "X0.Diary"),
+      },
+    } as unknown as Vault;
+
     await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).rejects.toThrow(
       "Diary directory must resolve inside the Vault root.",
     );
   });
 
-  it("accepts a desktop adapter path resolving inside the Vault root", async () => {
+  it("rejects a desktop adapter where a Vault-relative path resolves via symlink to outside", async () => {
+    const root = await createTempRoot("symlink");
+    const vaultRoot = join(root, "vault");
+    const outsideRoot = join(root, "outside");
+    await mkdir(vaultRoot, { recursive: true });
+    await mkdir(outsideRoot, { recursive: true });
+    const linkPath = join(vaultRoot, "outside-link");
+    await symlink(outsideRoot, linkPath, "dir");
+
     const vault = {
       adapter: {
-        getBasePath: () => "/Users/ar/obsidian-vault",
-        getFilePath: (path: string) => `/Users/ar/obsidian-vault/${path}`,
+        getBasePath: () => vaultRoot,
+        getFilePath: () => join(vaultRoot, "outside-link"),
       },
     } as unknown as Vault;
-    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
+
+    await expect(ensureDiaryDirectorySafe(vault, "outside-link")).rejects.toThrow(
+      "Diary directory must resolve inside the Vault root.",
+    );
   });
 
-  it("gracefully skips symlink hardening checks on non-desktop adapters", async () => {
+  it("fails closed when Vault real root cannot be resolved", async () => {
+    const root = await createTempRoot("no-realpath");
+    const vaultRoot = join(root, "missing");
+    const vault = {
+      adapter: {
+        getBasePath: () => vaultRoot,
+        getFilePath: (path: string) => join(vaultRoot, path),
+      },
+    } as unknown as Vault;
+
+    await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).rejects.toThrow(
+      "Cannot resolve Vault real root path for safety check",
+    );
+  });
+
+  it("does not perform desktop realpath hardening for non-desktop adapters", async () => {
     const vault = {
       adapter: {},
     } as unknown as Vault;
+
     await expect(ensureDiaryDirectorySafe(vault, "X0.Diary")).resolves.toBeUndefined();
   });
 });

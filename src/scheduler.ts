@@ -141,30 +141,26 @@ export class ScheduledScanService {
 
   private trigger(reason: ScanReason, scheduledAt: Date): Promise<void> {
     return this.flight.run(async () => {
-      const state = { ...this.options.getState() };
-      const current = this.now();
-      if (reason === "catch-up" && !shouldCatchUp(current, this.times, state)) {
-        return;
-      }
-      const slotKey = `${dayKey(scheduledAt)}T${String(scheduledAt.getHours()).padStart(2, "0")}:${String(scheduledAt.getMinutes()).padStart(2, "0")}`;
-      if (reason === "scheduled" && state.lastScheduledSlot === slotKey) {
-        return;
-      }
+      try {
+        const state = { ...this.options.getState() };
+        const current = this.now();
+        if (reason === "catch-up" && !shouldCatchUp(current, this.times, state)) {
+          return;
+        }
+        const slotKey = `${dayKey(scheduledAt)}T${String(scheduledAt.getHours()).padStart(2, "0")}:${String(scheduledAt.getMinutes()).padStart(2, "0")}`;
+        if (reason === "scheduled" && state.lastScheduledSlot === slotKey) {
+          return;
+        }
 
-      try {
-        await this.options.runScan(reason);
-      } catch (error) {
-        this.handleScanError(error, reason, scheduledAt);
-        return;
-      }
-      try {
         state.lastAutomaticRunDate = dayKey(current);
         if (reason === "scheduled") {
           state.lastScheduledSlot = slotKey;
         }
+        await this.options.runScan(reason);
         await this.options.saveState(state);
       } catch (error) {
         this.handleScanError(error, reason, scheduledAt);
+        return;
       }
     });
   }

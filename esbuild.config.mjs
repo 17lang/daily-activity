@@ -5,6 +5,7 @@ const context = await esbuild.context({
   entryPoints: ["main.ts"],
   bundle: true,
   external: ["obsidian"],
+  platform: "node",
   format: "cjs",
   target: "es2018",
   logLevel: "info",
