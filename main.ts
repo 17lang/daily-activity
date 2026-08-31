@@ -69,25 +69,41 @@ export default class DailyActivityPlugin extends Plugin {
     await this.persist();
   }
 
-  private async runScan(reason: ScanReason | "manual", context?: Pick<ScanRunContext, "signal">): Promise<void> {
+  private async runScan(
+    reason: ScanReason | "manual",
+    context?: Pick<ScanRunContext, "signal" | "commitToken">,
+  ): Promise<void> {
     try {
       const now = new Date();
       this.throwIfCancelled(context);
-      const result = await scanVault(this.app.vault, this.scanState, now, this.settings.diaryDirectory);
+      const result = await scanVault(this.app.vault, this.scanState, now, this.settings.diaryDirectory, {
+        signal: context?.signal,
+        commitToken: context?.commitToken,
+      });
+      const nextScanState = result.state;
+      this.assertCanCommit(context);
       this.throwIfCancelled(context);
-      this.scanState = result.state;
       if (result.baselineCreated) {
+        this.assertCanCommit(context);
         this.throwIfCancelled(context);
+        this.scanState = nextScanState;
         await this.persist();
         if (reason === "manual") {
           new Notice("Daily Activity baseline created. The next scan records new changes.");
         }
         return;
       }
+      this.assertCanCommit(context);
+      this.scanState = nextScanState;
       this.throwIfCancelled(context);
-      await writeTodayManagedBlock(this.app.vault, now, this.settings.diaryDirectory, result, context?.signal);
+      await writeTodayManagedBlock(this.app.vault, now, this.settings.diaryDirectory, result, {
+        signal: context?.signal,
+        commitToken: context?.commitToken,
+      });
+      this.assertCanCommit(context);
       this.throwIfCancelled(context);
       await this.persist();
+      this.assertCanCommit(context);
       this.throwIfCancelled(context);
       if (reason === "manual") {
         new Notice("Daily Activity scan complete.");
@@ -116,6 +132,12 @@ export default class DailyActivityPlugin extends Plugin {
   private throwIfCancelled(context?: Pick<ScanRunContext, "signal">): void {
     if (context?.signal?.aborted) {
       throw new DOMException("Scan was cancelled.", "AbortError");
+    }
+  }
+
+  private assertCanCommit(context?: Pick<ScanRunContext, "commitToken">): void {
+    if (context?.commitToken && !context.commitToken.active) {
+      throw new DOMException("Scan generation no longer allowed to commit.", "AbortError");
     }
   }
 }

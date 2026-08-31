@@ -54,6 +54,28 @@ function throwIfCancelled(signal?: AbortSignal): void {
   }
 }
 
+function throwIfCannotCommit(signal?: AbortSignal, commitToken?: { active: boolean }): void {
+  throwIfCancelled(signal);
+  if (commitToken && !commitToken.active) {
+    throw new DOMException("Scan generation is not active.", "AbortError");
+  }
+}
+
+export interface WriteContext {
+  signal?: AbortSignal;
+  commitToken?: { active: boolean };
+}
+
+function resolveWriteContext(signalOrContext?: AbortSignal | WriteContext): WriteContext {
+  if (!signalOrContext) {
+    return {};
+  }
+  if (signalOrContext instanceof Object && "commitToken" in signalOrContext) {
+    return signalOrContext as WriteContext;
+  }
+  return { signal: signalOrContext as AbortSignal };
+}
+
 export function replaceManagedBlock(existing: string, block: string): string {
   let replaced = false;
   const replacedContent = existing.replace(MANAGED_BLOCK, () => {
@@ -93,27 +115,31 @@ export async function writeTodayManagedBlock(
   date: Date,
   diaryDirectory: string,
   input: DiaryBlockInput,
-  signal?: AbortSignal,
+  signalOrContext?: AbortSignal | WriteContext,
 ): Promise<void> {
+  const { signal, commitToken } = resolveWriteContext(signalOrContext);
   const safeDirectory = normalizeDiaryDirectory(diaryDirectory);
-  throwIfCancelled(signal);
+  throwIfCannotCommit(signal, commitToken);
   await ensureDiaryDirectorySafe(vault, safeDirectory);
-  throwIfCancelled(signal);
+  throwIfCannotCommit(signal, commitToken);
   const path = diaryPathFor(date, safeDirectory);
   const block = renderManagedBlock(input);
   const existing = vault.getAbstractFileByPath(path);
   if (existing instanceof TFile) {
-    throwIfCancelled(signal);
-    await vault.process(existing, (content) => replaceManagedBlock(content, block));
+    throwIfCannotCommit(signal, commitToken);
+    await vault.process(existing, (content) => {
+      throwIfCannotCommit(signal, commitToken);
+      return replaceManagedBlock(content, block);
+    });
     return;
   }
   if (existing) {
     throw new Error(`Diary path is not a file: ${path}`);
   }
-  throwIfCancelled(signal);
+  throwIfCannotCommit(signal, commitToken);
   await ensureFolder(vault, safeDirectory);
-  throwIfCancelled(signal);
+  throwIfCannotCommit(signal, commitToken);
   const heading = path.slice(path.lastIndexOf("/") + 1, -3);
-  throwIfCancelled(signal);
+  throwIfCannotCommit(signal, commitToken);
   await vault.create(path, `# ${heading}\n\n${block}\n`);
 }

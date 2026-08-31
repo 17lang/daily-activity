@@ -84,6 +84,10 @@ export interface ScanRunContext {
   generation: number;
   signal: AbortSignal;
   scheduledAt: Date;
+  commitToken: {
+    active: boolean;
+    generation: number;
+  };
 }
 
 export interface ScheduledScanServiceOptions {
@@ -112,6 +116,7 @@ export class ScheduledScanService {
   private generation = 0;
   private activeScanGeneration: number | undefined;
   private activeScanPromise: Promise<void> | undefined;
+  private activeCommitToken: { generation: number; active: boolean } | undefined;
 
   constructor(private readonly options: ScheduledScanServiceOptions) {
     this.times = normalizeScanTimes(options.times ?? DEFAULT_SCAN_TIMES, options.minGapMinutes ?? 60);
@@ -122,6 +127,7 @@ export class ScheduledScanService {
   async start(): Promise<void> {
     const generation = ++this.generation;
     this.retainOnlyActiveGenerations(generation);
+    this.setActiveCommitToken(generation);
     try {
       await this.catchUpIfNeeded(generation);
     } catch (error) {
@@ -133,6 +139,7 @@ export class ScheduledScanService {
   async handleResume(): Promise<void> {
     const generation = ++this.generation;
     this.retainOnlyActiveGenerations(generation);
+    this.setActiveCommitToken(generation);
     try {
       await this.catchUpIfNeeded(generation);
     } catch (error) {
@@ -144,6 +151,12 @@ export class ScheduledScanService {
   stop(): void {
     this.retainOnlyActiveGenerations(this.generation + 1);
     this.generation += 1;
+    if (this.activeCommitToken) {
+      this.activeCommitToken.active = false;
+      if (this.activeCommitToken.generation < this.generation) {
+        this.activeCommitToken = undefined;
+      }
+    }
     const activeGeneration = this.activeScanGeneration;
     if (activeGeneration !== undefined) {
       const activeController = this.scanControllers.get(activeGeneration);
@@ -236,6 +249,18 @@ export class ScheduledScanService {
     return controller;
   }
 
+  private setActiveCommitToken(generation: number): { active: boolean; generation: number } {
+    if (this.activeCommitToken && this.activeCommitToken.generation === generation) {
+      this.activeCommitToken.active = true;
+      return this.activeCommitToken;
+    }
+    if (this.activeCommitToken) {
+      this.activeCommitToken.active = false;
+    }
+    this.activeCommitToken = { generation, active: true };
+    return this.activeCommitToken;
+  }
+
   private throwIfAborted(signal: AbortSignal, generation: number): void {
     if (!this.isActive(generation) || signal.aborted) {
       throw new DOMException("Scan was cancelled.", "AbortError");
@@ -255,6 +280,9 @@ export class ScheduledScanService {
     const activeScan = this.activeScanPromise;
     if (!activeScan) {
       this.activeScanGeneration = undefined;
+      if (this.activeCommitToken && this.activeCommitToken.generation === activeGeneration) {
+        this.activeCommitToken.active = false;
+      }
       return;
     }
 
@@ -270,6 +298,9 @@ export class ScheduledScanService {
       if (controller) {
         controller.abort();
         this.scanControllers.delete(activeGeneration);
+      }
+      if (this.activeCommitToken && this.activeCommitToken.generation === activeGeneration) {
+        this.activeCommitToken.active = false;
       }
       this.flights.delete(activeGeneration);
       const nextGeneration = this.generation;
@@ -309,6 +340,7 @@ export class ScheduledScanService {
         return;
       }
       const controller = this.getScanContext(generation);
+      const commitToken = this.setActiveCommitToken(generation);
       const flight = this.getFlight(generation);
       const scanPromise = flight.run(async () => {
         if (!this.isActive(generation)) {
@@ -341,6 +373,7 @@ export class ScheduledScanService {
             generation,
             signal: controller.signal,
             scheduledAt,
+            commitToken,
           });
           this.throwIfAborted(controller.signal, generation);
           if (!this.isActive(generation)) {

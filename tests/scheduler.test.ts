@@ -373,6 +373,67 @@ describe("single-flight execution", () => {
     expect(runScanState[0].done).toBeDefined();
   });
 
+  it("blocks stale generation results after timeout while allowing newer generation to commit", async () => {
+    const committedGenerations: number[] = [];
+    const runScanState: Array<{
+      resolve?: () => void;
+      done: Promise<void>;
+      generation?: number;
+      commitToken?: { active: boolean };
+    }> = [];
+    const runScan = vi.fn().mockImplementation((_, context) => {
+      let resolve: (() => void) | undefined;
+      const runSignal = new Promise<void>((resolvePromise) => {
+        resolve = resolvePromise;
+      });
+      const run = (async () => {
+        await runSignal;
+        if (context?.commitToken?.active) {
+          committedGenerations.push(context.generation);
+        }
+      })();
+      runScanState.push({
+        generation: context?.generation,
+        commitToken: context?.commitToken,
+        resolve,
+        done: run,
+      });
+      return run;
+    });
+    const saveState = vi.fn().mockResolvedValue(undefined);
+    const errors: unknown[] = [];
+    const staleRecoveries: Array<{ staleGeneration: number; nextGeneration: number; timeoutMs: number }> = [];
+    const service = new schedulerModule.ScheduledScanService({
+      staleRunRecoveryTimeoutMs: 20,
+      times: [0],
+      now: () => new Date(2026, 7, 31, 0, 0, 0, 0),
+      runScan,
+      getState: () => ({}),
+      saveState,
+      onError: (error) => errors.push(error),
+      onStaleScanRecovery: (details) => staleRecoveries.push(details),
+    });
+
+    service.start();
+    await waitUntil(() => runScanState.length >= 1);
+
+    await service.handleResume();
+    await waitUntil(() => runScanState.length >= 2);
+    expect(runScan).toHaveBeenCalledTimes(2);
+    expect(staleRecoveries).toHaveLength(1);
+
+    runScanState[1].resolve?.();
+    await runScanState[1].done;
+    await waitUntil(() => saveState.mock.calls.length === 1);
+    runScanState[0].resolve?.();
+    await runScanState[0].done;
+
+    await waitTick();
+    expect(committedGenerations).toEqual([2]);
+    expect(saveState).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveLength(0);
+  });
+
   it("does not surface stale old run errors and keeps recovery across stop/start/handleResume", async () => {
     const errors: unknown[] = [];
     const runScanState: DeferredOperation[] = [];

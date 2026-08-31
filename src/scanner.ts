@@ -35,6 +35,18 @@ export interface ScanResult {
   taskTransitions: LocatedTaskTransition[];
 }
 
+function throwIfCancelled(
+  signal?: AbortSignal,
+  commitToken?: { active: boolean },
+): void {
+  if (signal?.aborted) {
+    throw new DOMException("Scan was cancelled.", "AbortError");
+  }
+  if (commitToken && !commitToken.active) {
+    throw new DOMException("Scan generation is not active.", "AbortError");
+  }
+}
+
 function isSameLocalDay(timestamp: number, now: Date): boolean {
   const date = new Date(timestamp);
   return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
@@ -114,7 +126,18 @@ export function scanFiles(files: ScanFile[], state: ScanState, now: Date, diaryD
   };
 }
 
-export async function scanVault(vault: Vault, state: ScanState, now: Date, diaryDirectory: string): Promise<ScanResult> {
+export async function scanVault(
+  vault: Vault,
+  state: ScanState,
+  now: Date,
+  diaryDirectory: string,
+  options?: {
+    signal?: AbortSignal;
+    commitToken?: {
+      active: boolean;
+    };
+  },
+): Promise<ScanResult> {
   const baselineCreated = !state.initialized;
   const files = vault.getFiles();
   const scanFilesInput: ScanFile[] = [];
@@ -123,12 +146,19 @@ export async function scanVault(vault: Vault, state: ScanState, now: Date, diary
       continue;
     }
     const previous = state.files?.[file.path];
+    throwIfCancelled(options?.signal, options?.commitToken);
     const shouldRead = file.path.toLowerCase().endsWith(".md") && (baselineCreated || !previous || previous.mtime !== file.stat.mtime);
-    scanFilesInput.push({
-      path: file.path,
-      mtime: file.stat.mtime,
-      content: shouldRead ? await vault.read(file as TFile) : undefined,
-    });
+    const content = shouldRead ? await vault.read(file as TFile) : undefined;
+    throwIfCancelled(options?.signal, options?.commitToken);
+    if (content !== undefined || shouldRead) {
+      scanFilesInput.push({
+        path: file.path,
+        mtime: file.stat.mtime,
+        content,
+      });
+    } else {
+      scanFilesInput.push({ path: file.path, mtime: file.stat.mtime });
+    }
   }
   return scanFiles(scanFilesInput, state, now, diaryDirectory);
 }
