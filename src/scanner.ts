@@ -52,6 +52,11 @@ function isSameLocalDay(timestamp: number, now: Date): boolean {
   return date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
 }
 
+function isCurrentLocalDaySoFar(timestamp: number, now: Date): boolean {
+  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return timestamp >= startOfDay && timestamp <= now.getTime();
+}
+
 function timeFor(timestamp: number): string {
   const date = new Date(timestamp);
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
@@ -91,11 +96,14 @@ export function scanFiles(files: ScanFile[], state: ScanState, now: Date, diaryD
       : previous?.taskMarkers;
     nextFiles[file.path] = { mtime: file.mtime, taskMarkers };
 
-    if (baselineCreated || !changed || !isSameLocalDay(file.mtime, now)) {
+    if (baselineCreated && !isCurrentLocalDaySoFar(file.mtime, now)) {
+      continue;
+    }
+    if (!baselineCreated && (!changed || !isSameLocalDay(file.mtime, now))) {
       continue;
     }
 
-    const transitions = previous?.taskMarkers && taskMarkers
+    const transitions = !baselineCreated && previous?.taskMarkers && taskMarkers
       ? diffTaskMarkers(previous.taskMarkers, taskMarkers)
       : [];
     if (transitions.length) {

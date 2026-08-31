@@ -240,6 +240,107 @@ describe("plugin lifecycle", () => {
     expect(restartedHarness.getOnDisk().scheduler).toMatchObject({ lastAutomaticRunDate: "2026-08-31" });
   });
 
+  it("writes same-day file activity found during first baseline and keeps it on zero-delta rescan", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-31T12:30:00"));
+    const { plugin, getOnDisk } = createPluginHarness();
+    const baselineResult = {
+      baselineCreated: true,
+      state: { initialized: true, files: { morning: { mtime: 2 } } },
+      notes: [{ path: "Notes/morning.md", mtime: 2, time: "09:10" }],
+      boards: [{ path: "Boards/morning.canvas", mtime: 3, time: "09:12" }],
+      taskTransitions: [],
+    };
+    const rescanResult = {
+      baselineCreated: false,
+      state: { initialized: true, files: { morning: { mtime: 2 } } },
+      notes: [],
+      boards: [],
+      taskTransitions: [],
+    };
+    vi.spyOn(scanner, "scanVault")
+      .mockResolvedValueOnce(baselineResult)
+      .mockResolvedValueOnce(rescanResult);
+    const writeTodayManagedBlock = vi.spyOn(diaryWriter, "writeTodayManagedBlock").mockResolvedValue(undefined);
+
+    await (plugin as unknown as { runScan: Function }).runScan("manual");
+    await (plugin as unknown as { runScan: Function }).runScan("manual");
+
+    const expectedActivity = {
+      notes: [{ path: "Notes/morning.md", mtime: 2, time: "09:10" }],
+      boards: [{ path: "Boards/morning.canvas", mtime: 3, time: "09:12" }],
+      taskTransitions: [],
+    };
+    expect(writeTodayManagedBlock).toHaveBeenCalledTimes(2);
+    expect(writeTodayManagedBlock.mock.calls[0][3]).toEqual(expectedActivity);
+    expect(writeTodayManagedBlock.mock.calls[1][3]).toEqual(expectedActivity);
+    expect(getOnDisk().dailyActivity?.["2026-08-31"]).toEqual(expectedActivity);
+  });
+
+  it("keeps baseline-only behavior when first baseline has no same-day activity", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-31T12:30:00"));
+    const { plugin, getOnDisk } = createPluginHarness();
+    const baselineResult = {
+      baselineCreated: true,
+      state: { initialized: true, files: { old: { mtime: 1 } } },
+      notes: [],
+      boards: [],
+      taskTransitions: [],
+    };
+    vi.spyOn(scanner, "scanVault").mockResolvedValue(baselineResult);
+    const writeTodayManagedBlock = vi.spyOn(diaryWriter, "writeTodayManagedBlock").mockResolvedValue(undefined);
+
+    await (plugin as unknown as { runScan: Function }).runScan("manual");
+
+    expect(writeTodayManagedBlock).not.toHaveBeenCalled();
+    expect(getOnDisk().files).toMatchObject(baselineResult.state.files);
+    expect(getOnDisk().dailyActivity).toEqual({});
+  });
+
+  it("restores persisted same-day activity after restart and keeps it on zero-delta scan", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-08-31T13:00:00"));
+    vi.stubGlobal("window", {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+
+    const persistedActivity = {
+      notes: [{ path: "Notes/morning.md", mtime: 2, time: "09:10" }],
+      boards: [{ path: "Boards/morning.canvas", mtime: 3, time: "09:12" }],
+      taskTransitions: [],
+    };
+    const { plugin } = createPluginHarness({
+      initialized: true,
+      files: { morning: { mtime: 2 } },
+      scheduler: {},
+      _scanGeneration: 4,
+      dailyActivity: {
+        "2026-08-31": persistedActivity,
+      },
+    });
+    vi.spyOn(scanner, "scanVault").mockResolvedValue({
+      baselineCreated: false,
+      state: { initialized: true, files: { morning: { mtime: 2 } } },
+      notes: [],
+      boards: [],
+      taskTransitions: [],
+    });
+    const writeTodayManagedBlock = vi.spyOn(diaryWriter, "writeTodayManagedBlock").mockResolvedValue(undefined);
+
+    await (plugin as unknown as { onload: () => Promise<void> }).onload();
+    (plugin as unknown as { onunload: () => void }).onunload();
+
+    expect(writeTodayManagedBlock).toHaveBeenCalledOnce();
+    expect(writeTodayManagedBlock.mock.calls[0][3]).toEqual(persistedActivity);
+  });
+
   it("persists same-day cumulative activity across repeated scans when the second scan has no delta", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-31T12:30:00"));

@@ -32,6 +32,10 @@ function normalizeDailyActivityByDate(input: PluginData["dailyActivity"] | undef
   );
 }
 
+function hasDiaryActivity(input: DiaryBlockInput): boolean {
+  return Boolean(input.notes.length || input.boards.length || input.taskTransitions.length);
+}
+
 export default class DailyActivityPlugin extends Plugin {
   settings: DailyActivitySettings = normalizeSettings(undefined);
   private scanState: ScanState = {};
@@ -114,7 +118,20 @@ export default class DailyActivityPlugin extends Plugin {
       const nextScanState = result.state;
       if (result.baselineCreated) {
         this.throwIfCancelled(context);
-        await this.commitScanState(nextScanState, context);
+        if (hasDiaryActivity(result)) {
+          const dayKey = localDayKey(now);
+          const todayActivity = mergeDiaryBlockInputs(this.dailyActivityByDate[dayKey], result);
+          const nextDailyActivityByDate = { ...this.dailyActivityByDate, [dayKey]: todayActivity };
+          await writeTodayManagedBlock(this.app.vault, now, this.settings.diaryDirectory, todayActivity, {
+            signal: context?.signal,
+            commitToken: context?.commitToken,
+          });
+          this.assertCanCommit(context);
+          this.throwIfCancelled(context);
+          await this.commitScanState(nextScanState, context, nextDailyActivityByDate);
+        } else {
+          await this.commitScanState(nextScanState, context);
+        }
         if (reason === "manual") {
           new Notice("Daily Activity baseline created. The next scan records new changes.");
         }
