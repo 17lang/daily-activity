@@ -2,6 +2,8 @@
 
 Daily Activity is an Obsidian community-plugin project that records useful daily activity without real-time full-Vault watching.
 
+Version `0.1.1` is the release candidate that adds Folder management. The earlier GitHub `0.1.0` release does not include Folder management.
+
 ## Round 1 behavior
 
 - The plugin runs only while Obsidian is open, with fixed local-time scans at `12:30` and `23:59`.
@@ -52,4 +54,4 @@ npm run build
 
 ## Delivery gates
 
-The first installable version will not be published until implementation self-check, independent code review, QA in a real Obsidian Vault, and Community Plugin release checks are complete.
+Each release candidate must pass implementation self-check, independent code review, QA in a real Obsidian Vault, and Community Plugin release checks before publication.
