@@ -16,7 +16,21 @@ Daily Activity is an Obsidian community-plugin project that records useful daily
 
 ## Settings and data
 
-The Settings Tab has one V1 setting: **Diary directory**. It defaults to `X0.Diary`, accepts only normalized Vault-relative paths, and is persisted through Obsidian plugin data so it survives restarts. V1 has no custom scan-time settings UI.
+The Settings Tab has these V1 settings:
+
+- **Diary directory** defaults to `X0.Diary`, accepts only normalized Vault-relative paths, and is persisted through Obsidian plugin data so it survives restarts.
+- **Folder management** controls scan scope with one active mode at a time. Whitelist and blacklist lists are both preserved when switching modes, but only the active mode applies.
+
+Folder management behavior:
+
+- Whitelist mode with an empty list scans the whole Vault, still excluding fixed ignored folders and the diary output folder.
+- Whitelist mode with selected folders scans only those folders and their descendants.
+- Selecting the Vault root in whitelist mode is allowed and means whole-Vault scanning with the same exclusions.
+- Blacklist mode with an empty list scans the whole Vault, still excluding fixed ignored folders and the diary output folder.
+- Blacklist mode with selected folders scans the whole Vault except those folders and their descendants.
+- The Vault root is not a valid blacklist selection.
+- Missing, moved, or renamed configured folders remain in settings and are marked invalid until removed or re-added.
+- V1 has no custom scan-time settings UI.
 
 V1 is desktop-only. The Community Plugin manifest sets `isDesktopOnly` to `true` because diary directory safety resolves the vault root and the resolved diary path through Obsidian's desktop adapter plus CommonJS `fs`/`path` capabilities, then enforces a real-path boundary. If a path resolves outside Vault root (including symlink chains that escape), the configuration is rejected. If these desktop capabilities or real-path resolution are unavailable, the validation fails closed and the operation is blocked with a clear error. The production bundle does not dynamically import `node:fs/promises`.
 

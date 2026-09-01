@@ -1,5 +1,6 @@
 import type { TFile, Vault } from "obsidian";
 import { classifyPath, shouldIgnorePath } from "./classifier";
+import { folderFilterAllowsPath, type FolderFilterSettings } from "./folder-filter";
 import type { TaskMarker, TaskSnapshot, TaskTransition } from "./task-tracker";
 import { diffTaskMarkers, snapshotTaskMarkers } from "./task-tracker";
 
@@ -71,7 +72,17 @@ function cloneSnapshots(files: Record<string, FileSnapshot> | undefined): Record
   );
 }
 
-export function scanFiles(files: ScanFile[], state: ScanState, now: Date, diaryDirectory = "X0.Diary"): ScanResult {
+function shouldScanPath(path: string, diaryDirectory: string, folderFilter: FolderFilterSettings | undefined): boolean {
+  return !shouldIgnorePath(path, diaryDirectory) && folderFilterAllowsPath(path, folderFilter);
+}
+
+export function scanFiles(
+  files: ScanFile[],
+  state: ScanState,
+  now: Date,
+  diaryDirectory = "X0.Diary",
+  folderFilter?: FolderFilterSettings,
+): ScanResult {
   const baselineCreated = !state.initialized;
   const nextFiles = cloneSnapshots(state.files);
   const notes: TimedFile[] = [];
@@ -80,7 +91,7 @@ export function scanFiles(files: ScanFile[], state: ScanState, now: Date, diaryD
   const seen = new Set<string>();
 
   for (const file of files) {
-    if (shouldIgnorePath(file.path, diaryDirectory)) {
+    if (!shouldScanPath(file.path, diaryDirectory, folderFilter)) {
       delete nextFiles[file.path];
       continue;
     }
@@ -144,13 +155,14 @@ export async function scanVault(
     commitToken?: {
       active: boolean;
     };
+    folderFilter?: FolderFilterSettings;
   },
 ): Promise<ScanResult> {
   const baselineCreated = !state.initialized;
   const files = vault.getFiles();
   const scanFilesInput: ScanFile[] = [];
   for (const file of files) {
-    if (shouldIgnorePath(file.path, diaryDirectory) || !classifyPath(file.path)) {
+    if (!shouldScanPath(file.path, diaryDirectory, options?.folderFilter) || !classifyPath(file.path)) {
       continue;
     }
     const previous = state.files?.[file.path];
@@ -168,5 +180,5 @@ export async function scanVault(
       scanFilesInput.push({ path: file.path, mtime: file.stat.mtime });
     }
   }
-  return scanFiles(scanFilesInput, state, now, diaryDirectory);
+  return scanFiles(scanFilesInput, state, now, diaryDirectory, options?.folderFilter);
 }

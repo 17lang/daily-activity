@@ -1,5 +1,12 @@
-import { Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
+import { FuzzySuggestModal, Notice, Plugin, PluginSettingTab, Setting, TFolder, type App, type Vault } from "obsidian";
 import { mergeDiaryBlockInputs, writeTodayManagedBlock, type DiaryBlockInput } from "./src/diary-writer";
+import {
+  addFolderToActiveFilter,
+  isConfiguredFolderValid,
+  normalizeFolderFilter,
+  removeFolderFromActiveFilter,
+  type FolderFilterMode,
+} from "./src/folder-filter";
 import { ensureDiaryDirectorySafe, normalizeDiaryDirectory } from "./src/path-resolver";
 import { scanVault, type ScanState } from "./src/scanner";
 import { ScheduledScanService, type ScanReason, type ScanRunContext, type SchedulerState } from "./src/scheduler";
@@ -102,7 +109,31 @@ export default class DailyActivityPlugin extends Plugin {
   async updateDiaryDirectory(input: string): Promise<void> {
     const diaryDirectory = normalizeDiaryDirectory(input);
     await ensureDiaryDirectorySafe(this.app.vault, diaryDirectory);
-    this.settings = { diaryDirectory };
+    this.settings = { ...this.settings, diaryDirectory };
+    await this.persist();
+  }
+
+  async updateFolderFilterMode(mode: FolderFilterMode): Promise<void> {
+    this.settings = {
+      ...this.settings,
+      folderFilter: normalizeFolderFilter({ ...this.settings.folderFilter, mode }),
+    };
+    await this.persist();
+  }
+
+  async addFolderToFilter(folder: string): Promise<void> {
+    this.settings = {
+      ...this.settings,
+      folderFilter: addFolderToActiveFilter(this.settings.folderFilter, folder),
+    };
+    await this.persist();
+  }
+
+  async removeFolderFromFilter(folder: string): Promise<void> {
+    this.settings = {
+      ...this.settings,
+      folderFilter: removeFolderFromActiveFilter(this.settings.folderFilter, folder),
+    };
     await this.persist();
   }
 
@@ -116,6 +147,7 @@ export default class DailyActivityPlugin extends Plugin {
       const result = await scanVault(this.app.vault, this.scanState, now, this.settings.diaryDirectory, {
         signal: context?.signal,
         commitToken: context?.commitToken,
+        folderFilter: this.settings.folderFilter,
       });
       const nextScanState = result.state;
       if (result.baselineCreated) {
@@ -319,6 +351,73 @@ export default class DailyActivityPlugin extends Plugin {
   }
 }
 
+interface FolderChoice {
+  path: string;
+  label: string;
+}
+
+function activeFolderList(plugin: DailyActivityPlugin): string[] {
+  return plugin.settings.folderFilter.mode === "whitelist"
+    ? plugin.settings.folderFilter.whitelistFolders
+    : plugin.settings.folderFilter.blacklistFolders;
+}
+
+function modeLabel(mode: FolderFilterMode): string {
+  return mode === "whitelist" ? "白名单" : "黑名单";
+}
+
+function folderLabel(path: string): string {
+  return path || "Vault 根目录";
+}
+
+function folderFilterSummary(plugin: DailyActivityPlugin): string {
+  const { mode } = plugin.settings.folderFilter;
+  const folders = activeFolderList(plugin);
+  if (mode === "whitelist") {
+    if (!folders.length || folders.includes("")) {
+      return "当前扫描整个 Vault；仍排除固定排除目录和 Daily Activity 输出目录。添加文件夹后将只扫描所选文件夹及其子文件夹。";
+    }
+    return "当前仅扫描白名单文件夹及其子文件夹；仍排除固定排除目录和 Daily Activity 输出目录。";
+  }
+  if (!folders.length) {
+    return "当前扫描整个 Vault；仍排除固定排除目录和 Daily Activity 输出目录。";
+  }
+  return "当前扫描整个 Vault，但排除黑名单文件夹及其子文件夹；仍排除固定排除目录和 Daily Activity 输出目录。";
+}
+
+function listVaultFolderChoices(vault: Vault): FolderChoice[] {
+  const files = (vault as { getAllLoadedFiles?: () => unknown[] }).getAllLoadedFiles?.() ?? [];
+  const choices = new Map<string, FolderChoice>([["", { path: "", label: "Vault 根目录" }]]);
+  for (const file of files) {
+    if (file instanceof TFolder && !file.isRoot()) {
+      choices.set(file.path, { path: file.path, label: `${file.name} (${file.path})` });
+    }
+  }
+  return [...choices.values()].sort((left, right) => left.path.localeCompare(right.path));
+}
+
+class FolderSuggestModal extends FuzzySuggestModal<FolderChoice> {
+  constructor(
+    app: App,
+    private readonly folders: FolderChoice[],
+    private readonly onChoose: (folder: FolderChoice) => void,
+  ) {
+    super(app);
+  }
+
+  getItems(): FolderChoice[] {
+    return this.folders;
+  }
+
+  getItemText(item: FolderChoice): string {
+    return item.label;
+  }
+
+  onChooseItem(item: FolderChoice): void {
+    this.onChoose(item);
+  }
+}
+
 class DailyActivitySettingTab extends PluginSettingTab {
   constructor(private readonly plugin: DailyActivityPlugin) {
     super(plugin.app, plugin);
@@ -340,5 +439,56 @@ class DailyActivitySettingTab extends PluginSettingTab {
           }
         });
       });
+
+    new Setting(containerEl).setName("文件夹管理").setHeading();
+    new Setting(containerEl)
+      .setName("管理模式")
+      .setDesc(folderFilterSummary(this.plugin))
+      .addDropdown((dropdown) => {
+        dropdown
+          .addOption("whitelist", "白名单")
+          .addOption("blacklist", "黑名单")
+          .setValue(this.plugin.settings.folderFilter.mode)
+          .onChange(async (value) => {
+            await this.plugin.updateFolderFilterMode(value as FolderFilterMode);
+            this.display();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName(`当前生效列表：${modeLabel(this.plugin.settings.folderFilter.mode)}`)
+      .setDesc("切换模式会保留另一套列表，但另一套列表不会在当前模式生效。")
+      .addButton((button) => {
+        button.setButtonText("添加文件夹").onClick(() => {
+          const modal = new FolderSuggestModal(this.app, listVaultFolderChoices(this.app.vault), async (folder) => {
+            try {
+              await this.plugin.addFolderToFilter(folder.path);
+              this.display();
+            } catch (error) {
+              new Notice(error instanceof Error ? error.message : "Folder is invalid.");
+            }
+          });
+          modal.open();
+        });
+      });
+
+    const folders = activeFolderList(this.plugin);
+    if (!folders.length) {
+      new Setting(containerEl)
+        .setName("未添加文件夹")
+        .setDesc(folderFilterSummary(this.plugin));
+    }
+    for (const folder of folders) {
+      const valid = isConfiguredFolderValid(this.app.vault, folder);
+      new Setting(containerEl)
+        .setName(folderLabel(folder))
+        .setDesc(valid ? "包含此文件夹及其子文件夹。" : "路径无效：配置已保留，请修正或删除。")
+        .addButton((button) => {
+          button.setButtonText("移除").onClick(async () => {
+            await this.plugin.removeFolderFromFilter(folder);
+            this.display();
+          });
+        });
+    }
   }
 }

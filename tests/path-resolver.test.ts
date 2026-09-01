@@ -16,7 +16,7 @@ type ResolverApi = {
   diaryPathFor(date: Date, directory: string): string;
 };
 type SettingsApi = {
-  normalizeSettings(input: { diaryDirectory?: string } | undefined): { diaryDirectory: string };
+  normalizeSettings(input: { diaryDirectory?: string } | undefined): typeof settingsModule.DEFAULT_SETTINGS;
 };
 
 const resolver = resolverModule as unknown as ResolverApi;
@@ -73,6 +73,7 @@ describe("diary directory resolver", () => {
 
   it("restores a normalized saved directory after restart", () => {
     expect(settings.normalizeSettings({ diaryDirectory: " Journal " })).toEqual({
+      ...settingsModule.DEFAULT_SETTINGS,
       diaryDirectory: "Journal",
     });
   });

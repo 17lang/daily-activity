@@ -1,19 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as diaryWriter from "../src/diary-writer";
 import * as scanner from "../src/scanner";
+import { DEFAULT_SETTINGS, type DailyActivitySettings } from "../src/settings";
 import DailyActivityPlugin from "../main.ts";
 import { notices } from "./obsidian-stub";
 
 type PluginInstance = DailyActivityPlugin & {
   saveData: (value: unknown) => Promise<void>;
   loadData: () => Promise<unknown>;
-  settings: { diaryDirectory: string };
+  settings: DailyActivitySettings;
 };
 
 interface PersistedPluginData {
   initialized: boolean;
   files: Record<string, { mtime: number }>;
-  settings: { diaryDirectory: string };
+  settings: DailyActivitySettings;
   scheduler?: unknown;
   _scanGeneration?: number;
   dailyActivity?: Record<string, {
@@ -63,7 +64,7 @@ function createPluginHarness(initialData?: Partial<PersistedPluginData>) {
   let onDisk: PersistedPluginData = {
     initialized: false,
     files: {},
-    settings: { diaryDirectory: "X0.Diary" },
+    settings: DEFAULT_SETTINGS,
     _scanGeneration: 0,
     ...initialData,
   };
@@ -84,7 +85,7 @@ function createPluginHarness(initialData?: Partial<PersistedPluginData>) {
     commands.push(command as { id: string; name: string; callback: () => unknown });
   });
   (plugin as unknown as { register: (callback: () => void) => void }).register = vi.fn();
-  plugin.settings = { diaryDirectory: "X0.Diary" };
+  plugin.settings = DEFAULT_SETTINGS;
   pluginState.scanState = {
     initialized: onDisk.initialized,
     files: onDisk.files,
